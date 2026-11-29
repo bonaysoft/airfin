@@ -210,7 +210,15 @@ export function formatBaseItemDto(options: {
   if (item.imdbId) providerIds['Imdb'] = item.imdbId;
 
   const genres = item.genresJson ? (JSON.parse(item.genresJson) as string[]) : [];
-  const people = item.peopleJson ? (JSON.parse(item.peopleJson) as unknown[]) : [];
+  const rawPeople = item.peopleJson
+    ? (JSON.parse(item.peopleJson) as Array<Record<string, unknown>>)
+    : [];
+  const people = rawPeople.map((p) => {
+    if (!p['PrimaryImageTag'] && typeof p['Id'] === 'string' && /^\d+$/.test(p['Id'])) {
+      return { ...p, PrimaryImageTag: `tmdb-${p['Id']}` };
+    }
+    return p;
+  });
   const studios = item.studiosJson ? (JSON.parse(item.studiosJson) as unknown[]) : [];
 
   const mediaSources =

@@ -1381,7 +1381,28 @@ export function createJellyfinRoutes(): Hono<AppContext> {
 
     const db = c.get('db');
     const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
-    if (!item) return c.json({ error: 'Item not found' }, 404);
+    if (!item) {
+      // Support Cast & Crew person avatar redirect via TMDB Person ID
+      if (/^\d+$/.test(itemId)) {
+        const tag = c.req.query('tag') || c.req.query('Tag') || '';
+        let profilePath: string | null = null;
+        if (tag && !tag.startsWith('tmdb-')) {
+          profilePath = `/${tag}.jpg`;
+        } else {
+          profilePath = await c.get('tmdb').getPersonProfilePath(Number(itemId));
+        }
+        if (profilePath) {
+          return new Response(null, {
+            status: 302,
+            headers: {
+              Location: buildTmdbImageUrl(profilePath, 'w342'),
+              'Cache-Control': 'public, max-age=86400',
+            },
+          });
+        }
+      }
+      return c.json({ error: 'Item not found' }, 404);
+    }
 
     let imagePath: string | null = null;
     if (imageType === 'backdrop') {

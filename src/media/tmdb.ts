@@ -7,6 +7,12 @@ export interface TmdbPerson {
   Id: string;
   Role?: string;
   Type: 'Actor' | 'Director' | 'Writer';
+  PrimaryImageTag?: string;
+}
+
+function profilePathToTag(profilePath?: string | null): string | undefined {
+  if (!profilePath) return undefined;
+  return profilePath.replace(/^\//, '').replace(/\.[^.]+$/, '') || undefined;
 }
 
 export interface TmdbStudio {
@@ -172,12 +178,36 @@ export class TmdbClient {
     }
 
     const people: TmdbPerson[] = [];
-    for (const c of primary.credits?.cast?.slice(0, 10) ?? []) {
-      people.push({ Name: c.name, Id: String(c.id), Role: c.character, Type: 'Actor' });
+    for (const c of (primary.credits?.cast?.slice(0, 10) ?? []) as Array<{
+      id: number;
+      name: string;
+      character?: string;
+      profile_path?: string | null;
+    }>) {
+      const tag = profilePathToTag(c.profile_path);
+      people.push({
+        Name: c.name,
+        Id: String(c.id),
+        Role: c.character,
+        Type: 'Actor',
+        ...(tag ? { PrimaryImageTag: tag } : {}),
+      });
     }
-    for (const cr of primary.credits?.crew ?? []) {
+    for (const cr of (primary.credits?.crew ?? []) as Array<{
+      id: number;
+      name: string;
+      job?: string;
+      profile_path?: string | null;
+    }>) {
       if (cr.job === 'Director') {
-        people.push({ Name: cr.name, Id: String(cr.id), Role: 'Director', Type: 'Director' });
+        const tag = profilePathToTag(cr.profile_path);
+        people.push({
+          Name: cr.name,
+          Id: String(cr.id),
+          Role: 'Director',
+          Type: 'Director',
+          ...(tag ? { PrimaryImageTag: tag } : {}),
+        });
       }
     }
 
@@ -226,7 +256,7 @@ export class TmdbClient {
       genres?: Array<{ name: string }>;
       networks?: Array<{ id: number; name: string }>;
       credits?: {
-        cast?: Array<{ id: number; name: string; character?: string }>;
+        cast?: Array<{ id: number; name: string; character?: string; profile_path?: string | null }>;
       };
     }
 
@@ -252,18 +282,28 @@ export class TmdbClient {
       premiereDate: primary.first_air_date || undefined,
       communityRating: primary.vote_average ? Number(primary.vote_average.toFixed(1)) : undefined,
       genres: (primary.genres ?? []).map((g) => g.name),
-      people: (primary.credits?.cast?.slice(0, 10) ?? []).map((c) => ({
-        Name: c.name,
-        Id: String(c.id),
-        Role: c.character,
-        Type: 'Actor' as const,
-      })),
+      people: (primary.credits?.cast?.slice(0, 10) ?? []).map((c) => {
+        const tag = profilePathToTag(c.profile_path);
+        return {
+          Name: c.name,
+          Id: String(c.id),
+          Role: c.character,
+          Type: 'Actor' as const,
+          ...(tag ? { PrimaryImageTag: tag } : {}),
+        };
+      }),
       studios: (primary.networks ?? [])
         .slice(0, 5)
         .map((n) => ({ Name: n.name, Id: String(n.id) })),
       posterPath: primary.poster_path || undefined,
       backdropPath: primary.backdrop_path || undefined,
     };
+  }
+
+  public async getPersonProfilePath(tmdbPersonId: number): Promise<string | null> {
+    if (!this.isConfigured) return null;
+    const data = await this.request<{ profile_path?: string | null }>(`/person/${tmdbPersonId}`);
+    return data?.profile_path || null;
   }
 
   public async getSeason(tmdbId: number, seasonNumber: number): Promise<TmdbSeasonMetadata | null> {
