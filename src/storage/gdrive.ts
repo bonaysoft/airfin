@@ -94,7 +94,7 @@ export class GoogleDriveProvider implements StorageProvider {
     this.storageId = storageId;
     this.auth = auth;
     this.kv = options?.kv;
-    this.fetchFn = options?.fetchFn ?? fetch;
+    this.fetchFn = options?.fetchFn ?? ((input, init) => globalThis.fetch(input, init));
   }
 
   private get tokenCacheKey(): string {

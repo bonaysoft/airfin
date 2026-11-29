@@ -80,7 +80,7 @@ export class TmdbClient {
     this.apiKey = options.apiKey?.trim() || undefined;
     this.language = options.language || 'zh-CN';
     this.kv = options.kv;
-    this.fetchFn = options.fetchFn ?? fetch;
+    this.fetchFn = options.fetchFn ?? ((input, init) => globalThis.fetch(input, init));
   }
 
   public get isConfigured(): boolean {
