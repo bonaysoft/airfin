@@ -224,7 +224,7 @@ export class GoogleDriveProvider implements StorageProvider {
           );
           const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
           const data = await this.driveGet<DriveFilesListResponse>(
-            `/files?q=${q}&fields=${fields}&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true${pageParam}`,
+            `/files?q=${q}&fields=${fields}&pageSize=1000&corpora=allDrives&supportsAllDrives=true&includeItemsFromAllDrives=true${pageParam}`,
           );
 
           for (const f of data.files ?? []) {
@@ -393,7 +393,7 @@ export class GoogleDriveProvider implements StorageProvider {
       );
       const fields = encodeURIComponent('files(id,name,mimeType,size,parents,modifiedTime)');
       const data = await this.driveGet<DriveFilesListResponse>(
-        `/files?q=${q}&fields=${fields}&pageSize=1&supportsAllDrives=true&includeItemsFromAllDrives=true`,
+        `/files?q=${q}&fields=${fields}&pageSize=1&corpora=allDrives&supportsAllDrives=true&includeItemsFromAllDrives=true`,
       );
       const found = data.files?.[0];
       if (!found) return null;
@@ -472,35 +472,56 @@ export class GoogleDriveProvider implements StorageProvider {
 
   public async listFolders(parentId?: string): Promise<StorageFolder[]> {
     if (!parentId || parentId === '__roots__') {
-      const roots: StorageFolder[] = [
-        { id: 'root', name: '我的云端硬盘 (My Drive)' },
-        { id: '__shared_with_me__', name: '与我共享的文件夹 (Shared with me)' },
-      ];
+      const result: StorageFolder[] = [];
+      const seen = new Set<string>();
+
+      // 1. Shared Drives
       try {
         const drivesData = await this.driveGet<{
           drives?: Array<{ id: string; name: string }>;
         }>('/drives?pageSize=100');
         for (const d of drivesData.drives ?? []) {
-          roots.push({ id: d.id, name: `共享云端硬盘: ${d.name}`, isSharedDrive: true });
+          if (!seen.has(d.id)) {
+            seen.add(d.id);
+            result.push({ id: d.id, name: `共享云端硬盘: ${d.name}`, isSharedDrive: true });
+          }
         }
       } catch {
-        // Drives list may fail on personal accounts without Shared Drives; ignore gracefully
+        // Personal accounts without Shared Drives may not support /drives
       }
-      return roots;
+
+      // 2. Directly shared folders + top-level accessible folders (handles both My Drive shares
+      //    and folder-level shares inside Shared Drives for Service Accounts)
+      const q = encodeURIComponent(
+        `mimeType = '${FOLDER_MIME_TYPE}' and trashed = false`,
+      );
+      const fields = encodeURIComponent('files(id,name,parents)');
+      const data = await this.driveGet<DriveFilesListResponse>(
+        `/files?q=${q}&fields=${fields}&orderBy=name&pageSize=200&corpora=allDrives&supportsAllDrives=true&includeItemsFromAllDrives=true`,
+      );
+
+      const allFolders = data.files ?? [];
+      const accessibleIds = new Set<string>([...seen, ...allFolders.map((f) => f.id)]);
+
+      // Surface top-level folders whose parent is not already an accessible folder/drive
+      for (const f of allFolders) {
+        if (seen.has(f.id)) continue;
+        const parent = f.parents?.[0];
+        if (!parent || !accessibleIds.has(parent)) {
+          seen.add(f.id);
+          result.push({ id: f.id, name: f.name });
+        }
+      }
+
+      return result;
     }
 
-    const q =
-      parentId === '__shared_with_me__'
-        ? encodeURIComponent(
-            `sharedWithMe = true and mimeType = '${FOLDER_MIME_TYPE}' and trashed = false`,
-          )
-        : encodeURIComponent(
-            `'${parentId}' in parents and mimeType = '${FOLDER_MIME_TYPE}' and trashed = false`,
-          );
-
+    const q = encodeURIComponent(
+      `'${parentId}' in parents and mimeType = '${FOLDER_MIME_TYPE}' and trashed = false`,
+    );
     const fields = encodeURIComponent('files(id,name)');
     const data = await this.driveGet<DriveFilesListResponse>(
-      `/files?q=${q}&fields=${fields}&orderBy=name&pageSize=200&supportsAllDrives=true&includeItemsFromAllDrives=true`,
+      `/files?q=${q}&fields=${fields}&orderBy=name&pageSize=200&corpora=allDrives&supportsAllDrives=true&includeItemsFromAllDrives=true`,
     );
 
     return (data.files ?? []).map((f) => ({
