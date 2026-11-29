@@ -68,6 +68,16 @@ function getSubtitleContentType(format: string): string {
   }
 }
 
+const D1_IN_CHUNK_SIZE = 80;
+
+function chunkArray<T>(arr: T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < arr.length; i += size) {
+    out.push(arr.slice(i, i + size));
+  }
+  return out;
+}
+
 async function loadPlaybackMap(
   db: AppDatabase,
   userId: string,
@@ -75,12 +85,14 @@ async function loadPlaybackMap(
 ): Promise<Map<string, UserPlaybackRow>> {
   const map = new Map<string, UserPlaybackRow>();
   if (itemIds.length === 0) return map;
-  const rows = await db
-    .select()
-    .from(userPlayback)
-    .where(and(eq(userPlayback.userId, userId), inArray(userPlayback.itemId, itemIds)));
-  for (const r of rows) {
-    map.set(r.itemId, r);
+  for (const chunk of chunkArray(itemIds, D1_IN_CHUNK_SIZE)) {
+    const rows = await db
+      .select()
+      .from(userPlayback)
+      .where(and(eq(userPlayback.userId, userId), inArray(userPlayback.itemId, chunk)));
+    for (const r of rows) {
+      map.set(r.itemId, r);
+    }
   }
   return map;
 }
@@ -96,24 +108,26 @@ async function loadFilesAndSubtitles(
   const subsByFile = new Map<string, MediaSubtitleRow[]>();
   if (itemIds.length === 0) return { filesByItem, subsByFile };
 
-  const files = await db
-    .select()
-    .from(mediaFiles)
-    .where(inArray(mediaFiles.mediaItemId, itemIds));
-
   const fileIds: string[] = [];
-  for (const f of files) {
-    fileIds.push(f.id);
-    const list = filesByItem.get(f.mediaItemId) ?? [];
-    list.push(f);
-    filesByItem.set(f.mediaItemId, list);
+  for (const chunk of chunkArray(itemIds, D1_IN_CHUNK_SIZE)) {
+    const files = await db
+      .select()
+      .from(mediaFiles)
+      .where(inArray(mediaFiles.mediaItemId, chunk));
+
+    for (const f of files) {
+      fileIds.push(f.id);
+      const list = filesByItem.get(f.mediaItemId) ?? [];
+      list.push(f);
+      filesByItem.set(f.mediaItemId, list);
+    }
   }
 
-  if (fileIds.length > 0) {
+  for (const chunk of chunkArray(fileIds, D1_IN_CHUNK_SIZE)) {
     const subs = await db
       .select()
       .from(mediaSubtitles)
-      .where(inArray(mediaSubtitles.mediaFileId, fileIds))
+      .where(inArray(mediaSubtitles.mediaFileId, chunk))
       .orderBy(asc(mediaSubtitles.fileName));
     for (const s of subs) {
       if (!s.mediaFileId) continue;
