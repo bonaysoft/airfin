@@ -300,10 +300,37 @@ export class TmdbClient {
     };
   }
 
-  public async getPersonProfilePath(tmdbPersonId: number): Promise<string | null> {
+  public async getPerson(tmdbPersonId: number): Promise<{
+    id: number;
+    name: string;
+    biography?: string;
+    birthday?: string;
+    placeOfBirth?: string;
+    profilePath?: string;
+  } | null> {
     if (!this.isConfigured) return null;
-    const data = await this.request<{ profile_path?: string | null }>(`/person/${tmdbPersonId}`);
-    return data?.profile_path || null;
+    const data = await this.request<{
+      id: number;
+      name?: string;
+      biography?: string;
+      birthday?: string | null;
+      place_of_birth?: string | null;
+      profile_path?: string | null;
+    }>(`/person/${tmdbPersonId}`, { language: this.language });
+    if (!data) return null;
+    return {
+      id: data.id,
+      name: data.name || `Person ${tmdbPersonId}`,
+      biography: data.biography || undefined,
+      birthday: data.birthday || undefined,
+      placeOfBirth: data.place_of_birth || undefined,
+      profilePath: data.profile_path || undefined,
+    };
+  }
+
+  public async getPersonProfilePath(tmdbPersonId: number): Promise<string | null> {
+    const person = await this.getPerson(tmdbPersonId);
+    return person?.profilePath ?? null;
   }
 
   public async getSeason(tmdbId: number, seasonNumber: number): Promise<TmdbSeasonMetadata | null> {

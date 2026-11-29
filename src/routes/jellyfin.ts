@@ -744,11 +744,15 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     const allGenresFilter = [...genresParam, ...genreIdsParam];
 
     const personParam = (c.req.query('Person') || c.req.query('person') || '').trim().toLowerCase();
-    const personIdsParam = (c.req.query('PersonIds') || c.req.query('personIds') || '')
+    const rawPersonIds = (c.req.query('PersonIds') || c.req.query('personIds') || '')
       .split(',')
-      .map((s) => decodePersonId(s.trim()))
-      .filter((p): p is string => Boolean(p));
-    const allPersonsFilter = [...(personParam ? [personParam] : []), ...personIdsParam];
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const personIdSet = new Set(rawPersonIds.filter((s) => /^\d+$/.test(s)));
+    const personNamesFilter = [
+      ...(personParam ? [personParam] : []),
+      ...rawPersonIds.map((s) => decodePersonId(s)).filter((p): p is string => Boolean(p)),
+    ];
 
     const yearsParam = (c.req.query('Years') || c.req.query('years') || '')
       .split(',')
@@ -768,14 +772,24 @@ export function createJellyfinRoutes(): Hono<AppContext> {
       });
     }
 
-    if (allPersonsFilter.length > 0) {
+    if (personIdSet.size > 0 || personNamesFilter.length > 0) {
       rows = rows.filter((r) => {
         if (!r.peopleJson) return false;
         try {
-          const itemPeople = (
-            JSON.parse(r.peopleJson) as Array<{ Name?: string; name?: string }>
-          ).map((p) => (p.Name ?? p.name ?? '').toLowerCase());
-          return allPersonsFilter.some((p) => itemPeople.includes(p));
+          const list = JSON.parse(r.peopleJson) as Array<{
+            Id?: string;
+            id?: string | number;
+            Name?: string;
+            name?: string;
+          }>;
+          return list.some((p) => {
+            const pid = String(p.Id ?? p.id ?? '');
+            const pname = (p.Name ?? p.name ?? '').toLowerCase();
+            return (
+              (pid && personIdSet.has(pid)) ||
+              (pname && personNamesFilter.includes(pname))
+            );
+          });
         } catch {
           return false;
         }
@@ -1004,6 +1018,32 @@ export function createJellyfinRoutes(): Hono<AppContext> {
         ServerId: c.env.SERVER_ID || 'airfin-server-0001',
         Id: itemId,
         Type: 'Person',
+      });
+    }
+
+    // Check if itemId is a numeric TMDB Person ID (clicked from Cast & Crew)
+    if (/^\d+$/.test(itemId)) {
+      const person = await c.get('tmdb').getPerson(Number(itemId));
+      const tag = person?.profilePath
+        ? person.profilePath.replace(/^\//, '').replace(/\.[^.]+$/, '')
+        : undefined;
+      return c.json({
+        Name: person?.name ?? `Person ${itemId}`,
+        ServerId: c.env.SERVER_ID || 'airfin-server-0001',
+        Id: itemId,
+        Type: 'Person',
+        Overview: person?.biography,
+        PremiereDate: person?.birthday,
+        ProductionLocations: person?.placeOfBirth ? [person.placeOfBirth] : [],
+        ProviderIds: { Tmdb: itemId },
+        ImageTags: tag ? { Primary: tag } : {},
+        UserData: {
+          PlaybackPositionTicks: 0,
+          PlayCount: 0,
+          IsFavorite: false,
+          Played: false,
+          Key: itemId,
+        },
       });
     }
 
