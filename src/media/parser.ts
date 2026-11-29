@@ -100,9 +100,25 @@ export function getStem(fileName: string): string {
   return idx > 0 ? fileName.slice(0, idx) : fileName;
 }
 
+const IGNORED_VIDEO_PATTERNS = [
+  /^rarbg(?:\.com)?$/i,
+  /(?:^|[._\-\s])sample(?:$|[._\-\s])/i,
+];
+
 export function classifyFile(filePath: string): FileKind {
   const ext = getExtension(filePath);
-  if (VIDEO_EXTENSIONS.has(ext)) return 'video';
+  if (VIDEO_EXTENSIONS.has(ext)) {
+    const stem = getStem(getBaseName(filePath));
+    const normPath = filePath.replace(/\\/g, '/').toLowerCase();
+    if (
+      normPath.includes('/sample/') ||
+      normPath.includes('/extras/') ||
+      IGNORED_VIDEO_PATTERNS.some((re) => re.test(stem))
+    ) {
+      return 'other';
+    }
+    return 'video';
+  }
   if (SUBTITLE_EXTENSIONS.has(ext)) return 'subtitle';
   return 'other';
 }

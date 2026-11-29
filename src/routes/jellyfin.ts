@@ -448,6 +448,15 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     const startIndex = Math.max(0, Number(c.req.query('StartIndex') || c.req.query('startIndex') || 0));
     const limit = Math.min(100, Math.max(1, Number(c.req.query('Limit') || c.req.query('limit') || 20)));
     const parentId = c.req.query('ParentId') || c.req.query('parentId');
+    const mediaTypes = (c.req.query('MediaTypes') || c.req.query('mediaTypes') || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+
+    // Airfin only serves video media; non-video resume queries (Audio/Book) return empty
+    if (mediaTypes.length > 0 && !mediaTypes.includes('video')) {
+      return c.json({ Items: [], TotalRecordCount: 0, StartIndex: startIndex });
+    }
 
     const playRows = await db
       .select({
@@ -517,6 +526,17 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     }
 
     const parentId = c.req.query('ParentId') || c.req.query('parentId');
+    const mediaTypes = (c.req.query('MediaTypes') || c.req.query('mediaTypes') || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const startIndex = Math.max(0, Number(c.req.query('StartIndex') || c.req.query('startIndex') || 0));
+    const limit = Math.min(200, Math.max(1, Number(c.req.query('Limit') || c.req.query('limit') || 50)));
+
+    if (mediaTypes.length > 0 && !mediaTypes.includes('video')) {
+      return c.json({ Items: [], TotalRecordCount: 0, StartIndex: startIndex });
+    }
+
     const recursive =
       (c.req.query('Recursive') || c.req.query('recursive') || '').toLowerCase() === 'true';
     const includeItemTypes = (
@@ -546,8 +566,6 @@ export function createJellyfinRoutes(): Hono<AppContext> {
       .filter(Boolean);
     const sortBy = (c.req.query('SortBy') || c.req.query('sortBy') || 'SortName').toLowerCase();
     const sortOrder = (c.req.query('SortOrder') || c.req.query('sortOrder') || 'Ascending').toLowerCase();
-    const startIndex = Math.max(0, Number(c.req.query('StartIndex') || c.req.query('startIndex') || 0));
-    const limit = Math.min(200, Math.max(1, Number(c.req.query('Limit') || c.req.query('limit') || 50)));
 
     let rows = await db
       .select()
@@ -697,6 +715,56 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     });
   });
 
+  const handleGetFilters = async (c: Context<AppContext>) => {
+    const targetId = resolveRequestUserId(c);
+    if (!targetId) return c.json({ error: 'Forbidden' }, 403);
+    const db = c.get('db');
+    const [targetUser] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
+    if (!targetUser) return c.json({ error: 'User not found' }, 404);
+
+    const permittedLibs = await getPermittedLibraryIds(db, targetUser);
+    const parentId = c.req.query('ParentId') || c.req.query('parentId');
+    const targetLibs = parentId
+      ? permittedLibs.includes(parentId)
+        ? [parentId]
+        : []
+      : permittedLibs;
+
+    if (targetLibs.length === 0) {
+      return c.json({ Genres: [], Tags: [], OfficialRatings: [], Years: [] });
+    }
+
+    const rows = await db
+      .select({ genresJson: mediaItems.genresJson, year: mediaItems.year })
+      .from(mediaItems)
+      .where(inArray(mediaItems.libraryId, targetLibs));
+
+    const genreSet = new Set<string>();
+    const yearSet = new Set<number>();
+    for (const r of rows) {
+      if (r.year) yearSet.add(r.year);
+      if (r.genresJson) {
+        try {
+          for (const g of JSON.parse(r.genresJson) as string[]) {
+            if (g) genreSet.add(g);
+          }
+        } catch {
+          // ignore malformed json
+        }
+      }
+    }
+
+    return c.json({
+      Genres: Array.from(genreSet).sort(),
+      Tags: [],
+      OfficialRatings: [],
+      Years: Array.from(yearSet).sort((a, b) => b - a),
+    });
+  };
+
+  app.get('/items/filters', requireJellyfinAuth, handleGetFilters);
+  app.get('/items/filters2', requireJellyfinAuth, handleGetFilters);
+
   const handleGetItemDetail = async (c: Context<AppContext>) => {
     const targetId = resolveRequestUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
@@ -749,6 +817,75 @@ export function createJellyfinRoutes(): Hono<AppContext> {
 
   app.get('/users/:userId/items/:itemId', requireJellyfinAuth, handleGetItemDetail);
   app.get('/items/:itemId', requireJellyfinAuth, handleGetItemDetail);
+
+  app.get('/items/:itemId/ancestors', requireJellyfinAuth, async (c) => {
+    const targetId = resolveRequestUserId(c);
+    if (!targetId) return c.json({ error: 'Forbidden' }, 403);
+    const itemId = c.req.param('itemId');
+    if (!itemId) return c.json([]);
+    const db = c.get('db');
+    const serverId = c.env.SERVER_ID || 'airfin-server-0001';
+    const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+    if (!item) return c.json([]);
+
+    const ancestors: unknown[] = [];
+    if (item.seasonId) {
+      const [season] = await db
+        .select()
+        .from(mediaItems)
+        .where(eq(mediaItems.id, item.seasonId))
+        .limit(1);
+      if (season) ancestors.push(formatBaseItemDto({ item: season, serverId }));
+    }
+    if (item.seriesId) {
+      const [series] = await db
+        .select()
+        .from(mediaItems)
+        .where(eq(mediaItems.id, item.seriesId))
+        .limit(1);
+      if (series) ancestors.push(formatBaseItemDto({ item: series, serverId }));
+    }
+    const [lib] = await db.select().from(libraries).where(eq(libraries.id, item.libraryId)).limit(1);
+    if (lib) ancestors.push(formatLibraryViewDto(lib, serverId));
+    return c.json(ancestors);
+  });
+
+  app.get('/items/:itemId/similar', requireJellyfinAuth, async (c) => {
+    const targetId = resolveRequestUserId(c);
+    if (!targetId) return c.json({ error: 'Forbidden' }, 403);
+    const itemId = c.req.param('itemId');
+    if (!itemId) return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
+    const limit = Math.min(24, Math.max(1, Number(c.req.query('Limit') || c.req.query('limit') || 12)));
+    const db = c.get('db');
+    const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+    if (!item) return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
+
+    const candidates = await db
+      .select()
+      .from(mediaItems)
+      .where(and(eq(mediaItems.libraryId, item.libraryId), eq(mediaItems.type, item.type)))
+      .limit(limit + 1);
+    const similar = candidates.filter((r) => r.id !== item.id).slice(0, limit);
+    const serverId = c.env.SERVER_ID || 'airfin-server-0001';
+    const token = c.get('authToken');
+    return c.json({
+      Items: similar.map((s) => formatBaseItemDto({ item: s, serverId, token })),
+      TotalRecordCount: similar.length,
+      StartIndex: 0,
+    });
+  });
+
+  app.get('/items/:itemId/thememedia', requireJellyfinAuth, (c) =>
+    c.json({
+      ThemeVideosResult: { Items: [], TotalRecordCount: 0, StartIndex: 0 },
+      ThemeSongsResult: { Items: [], TotalRecordCount: 0, StartIndex: 0 },
+      SoundtrackSongsResult: { Items: [], TotalRecordCount: 0, StartIndex: 0 },
+    }),
+  );
+
+  app.get('/items/:itemId/collections', requireJellyfinAuth, (c) =>
+    c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 }),
+  );
 
   // =========================================================
   // Shows: NextUp, Seasons, Episodes
@@ -1436,6 +1573,49 @@ export function createJellyfinRoutes(): Hono<AppContext> {
   );
   app.get('/branding/css', (c) => c.text('', 200, { 'Content-Type': 'text/css; charset=utf-8' }));
   app.get('/system/endpoint', (c) => c.json({ IsLocal: true, IsInNetwork: true }));
+
+  const emptyPaged = (c: Context<AppContext>) =>
+    c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
+  app.get('/artists', requireJellyfinAuth, emptyPaged);
+  app.get('/persons', requireJellyfinAuth, emptyPaged);
+  app.get('/studios', requireJellyfinAuth, emptyPaged);
+  app.get('/genres', requireJellyfinAuth, emptyPaged);
+  app.get('/livetv/programs', requireJellyfinAuth, emptyPaged);
+
+  app.get('/playback/bitratetest', requireJellyfinAuth, (c) => {
+    const requested = Number(c.req.query('Size') || c.req.query('size') || 100_000);
+    const size = Math.min(2_000_000, Math.max(1024, Number.isFinite(requested) ? requested : 100_000));
+    return new Response(new Uint8Array(size), {
+      status: 200,
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': String(size),
+        'Cache-Control': 'no-store',
+      },
+    });
+  });
+
+  // WebSocket keepalive endpoint so jellyfin-web does not spam 404 reconnect errors
+  app.get('/socket', (c) => {
+    const upgrade = c.req.header('Upgrade');
+    if (upgrade?.toLowerCase() !== 'websocket') {
+      return c.text('Expected WebSocket upgrade', 426);
+    }
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
+    server.accept();
+    server.addEventListener('message', (event) => {
+      try {
+        const msg = JSON.parse(String(event.data)) as { MessageType?: string };
+        if (msg.MessageType === 'KeepAlive') {
+          server.send(JSON.stringify({ MessageType: 'KeepAlive' }));
+        }
+      } catch {
+        // ignore non-json frames
+      }
+    });
+    return new Response(null, { status: 101, webSocket: client });
+  });
 
   return app;
 }
