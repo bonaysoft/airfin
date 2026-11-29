@@ -1750,13 +1750,233 @@ export function createJellyfinRoutes(): Hono<AppContext> {
   app.post('/users/:userId/password', requireJellyfinAuth, handleChangePassword);
 
   // =========================================================
+  // Dashboard Admin Management (Users, Libraries, Devices, Sessions)
+  // =========================================================
+
+  const requireAdminUser = (c: Context<AppContext>): UserRow | null => {
+    const u = c.get('currentUser');
+    return u && u.isAdmin ? u : null;
+  };
+
+  // List all users (Dashboard -> Users)
+  app.get('/users', requireJellyfinAuth, async (c) => {
+    if (!requireAdminUser(c)) return c.json({ error: 'Forbidden' }, 403);
+    const db = c.get('db');
+    const allUsers = await db.select().from(users).orderBy(asc(users.username));
+    const serverId = c.env.SERVER_ID || 'airfin-server-0001';
+    return c.json(allUsers.map((u) => formatUserDto(u, serverId)));
+  });
+
+  // Create a new user (Dashboard -> Users -> Add)
+  app.post('/users/new', requireJellyfinAuth, async (c) => {
+    if (!requireAdminUser(c)) return c.json({ error: 'Forbidden' }, 403);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      Name?: string;
+      name?: string;
+      Password?: string;
+      password?: string;
+    };
+    const username = (body.Name ?? body.name ?? '').trim();
+    const password = body.Password ?? body.password ?? generateToken().slice(0, 12);
+    if (!username) return c.json({ error: 'Name is required' }, 400);
+
+    const db = c.get('db');
+    const [existing] = await db.select().from(users).where(eq(users.username, username)).limit(1);
+    if (existing) return c.json({ error: 'User already exists' }, 409);
+
+    const now = new Date().toISOString();
+    const { hash, salt } = await hashPassword(password);
+    const newUser: UserRow = {
+      id: generateId(),
+      username,
+      passwordHash: hash,
+      passwordSalt: salt,
+      isAdmin: false,
+      allowedLibraryIds: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await db.insert(users).values(newUser);
+    return c.json(formatUserDto(newUser, c.env.SERVER_ID || 'airfin-server-0001'));
+  });
+
+  // Update user name (Dashboard -> Users -> Edit)
+  app.post('/users/:userId', requireJellyfinAuth, async (c) => {
+    if (!requireAdminUser(c)) return c.json({ error: 'Forbidden' }, 403);
+    const targetId = c.req.param('userId');
+    if (!targetId) return c.json({ error: 'User not found' }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { Name?: string };
+    const db = c.get('db');
+    const [targetUser] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
+    if (!targetUser) return c.json({ error: 'User not found' }, 404);
+
+    if (body.Name && body.Name.trim() && body.Name.trim() !== targetUser.username) {
+      await db
+        .update(users)
+        .set({ username: body.Name.trim(), updatedAt: new Date().toISOString() })
+        .where(eq(users.id, targetId));
+    }
+    return c.body(null, 204);
+  });
+
+  // Delete user (Dashboard -> Users -> Delete)
+  app.delete('/users/:userId', requireJellyfinAuth, async (c) => {
+    const admin = requireAdminUser(c);
+    if (!admin) return c.json({ error: 'Forbidden' }, 403);
+    const targetId = c.req.param('userId');
+    if (!targetId) return c.json({ error: 'User not found' }, 404);
+    if (targetId === admin.id) {
+      return c.json({ error: 'Cannot delete currently signed-in admin user' }, 400);
+    }
+    await c.get('db').delete(users).where(eq(users.id, targetId));
+    return c.body(null, 204);
+  });
+
+  // Update user policy: admin flag & library access (Dashboard -> Users -> Access)
+  app.post('/users/:userId/policy', requireJellyfinAuth, async (c) => {
+    const admin = requireAdminUser(c);
+    if (!admin) return c.json({ error: 'Forbidden' }, 403);
+    const targetId = c.req.param('userId');
+    if (!targetId) return c.json({ error: 'User not found' }, 404);
+
+    const body = (await c.req.json().catch(() => ({}))) as {
+      IsAdministrator?: boolean;
+      EnableAllFolders?: boolean;
+      EnabledFolders?: string[];
+    };
+
+    const db = c.get('db');
+    const [targetUser] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
+    if (!targetUser) return c.json({ error: 'User not found' }, 404);
+
+    const nextIsAdmin =
+      typeof body.IsAdministrator === 'boolean'
+        ? targetId === admin.id
+          ? true
+          : body.IsAdministrator
+        : targetUser.isAdmin;
+
+    let nextAllowedLibs = targetUser.allowedLibraryIds;
+    if (typeof body.EnableAllFolders === 'boolean') {
+      nextAllowedLibs = body.EnableAllFolders ? null : JSON.stringify(body.EnabledFolders ?? []);
+    } else if (Array.isArray(body.EnabledFolders)) {
+      nextAllowedLibs = JSON.stringify(body.EnabledFolders);
+    }
+
+    await db
+      .update(users)
+      .set({
+        isAdmin: nextIsAdmin,
+        allowedLibraryIds: nextAllowedLibs,
+        updatedAt: new Date().toISOString(),
+      })
+      .where(eq(users.id, targetId));
+
+    return c.body(null, 204);
+  });
+
+  // List libraries (Dashboard -> Libraries)
+  app.get('/library/virtualfolders', requireJellyfinAuth, async (c) => {
+    if (!requireAdminUser(c)) return c.json({ error: 'Forbidden' }, 403);
+    const db = c.get('db');
+    const allLibs = await db.select().from(libraries).orderBy(asc(libraries.name));
+    return c.json(
+      allLibs.map((lib) => ({
+        Name: lib.name,
+        Locations: [`${lib.storageId}://${lib.rootFolderId}`],
+        CollectionType: lib.collectionType,
+        ItemId: lib.id,
+        RefreshStatus: 'Idle',
+        LibraryOptions: {
+          EnablePhotos: false,
+          EnableRealtimeMonitor: false,
+          PathInfos: [{ Path: `${lib.storageId}://${lib.rootFolderId}` }],
+        },
+      })),
+    );
+  });
+
+  // List logged-in devices (Dashboard -> Devices)
+  app.get('/devices', requireJellyfinAuth, async (c) => {
+    if (!requireAdminUser(c)) return c.json({ error: 'Forbidden' }, 403);
+    const db = c.get('db');
+    const rows = await db
+      .select({ session: userSessions, user: users })
+      .from(userSessions)
+      .innerJoin(users, eq(userSessions.userId, users.id))
+      .orderBy(desc(userSessions.lastActiveAt));
+
+    const items = rows.map(({ session, user }) => ({
+      Id: session.deviceId,
+      Name: session.deviceName,
+      AppName: session.client,
+      AppVersion: session.appVersion,
+      LastUserId: user.id,
+      LastUserName: user.username,
+      DateLastActivity: session.lastActiveAt,
+      Capabilities: { SupportsMediaControl: false, SupportsPersistentIdentifier: true },
+    }));
+
+    return c.json({
+      Items: items,
+      TotalRecordCount: items.length,
+      StartIndex: 0,
+    });
+  });
+
+  // Revoke a device session (Dashboard -> Devices -> Delete)
+  app.delete('/devices', requireJellyfinAuth, async (c) => {
+    if (!requireAdminUser(c)) return c.json({ error: 'Forbidden' }, 403);
+    const deviceId = c.req.query('id') || c.req.query('Id');
+    if (!deviceId) return c.json({ error: 'Device id is required' }, 400);
+    await c.get('db').delete(userSessions).where(eq(userSessions.deviceId, deviceId));
+    return c.body(null, 204);
+  });
+
+  // Active sessions (Dashboard overview -> Devices)
+  app.get('/sessions', requireJellyfinAuth, async (c) => {
+    const currentUser = c.get('currentUser')!;
+    if (!currentUser.isAdmin) return c.json([]);
+    const db = c.get('db');
+    const rows = await db
+      .select({ session: userSessions, user: users })
+      .from(userSessions)
+      .innerJoin(users, eq(userSessions.userId, users.id))
+      .orderBy(desc(userSessions.lastActiveAt))
+      .limit(50);
+
+    return c.json(
+      rows.map(({ session, user }) => ({
+        Id: session.token.slice(0, 16),
+        UserId: user.id,
+        UserName: user.username,
+        Client: session.client,
+        DeviceName: session.deviceName,
+        DeviceId: session.deviceId,
+        ApplicationVersion: session.appVersion,
+        LastActivityDate: session.lastActiveAt,
+        IsActive: true,
+        SupportsRemoteControl: false,
+      })),
+    );
+  });
+
+  // =========================================================
   // Jellyfin 10.10+ / 12.x Auxiliary Endpoints
   // (Required by jellyfin-web & Jellyfin Desktop)
   // =========================================================
 
   app.get('/syncplay/list', requireJellyfinAuth, (c) => c.json([]));
-  app.get('/sessions', requireJellyfinAuth, (c) => c.json([]));
   app.get('/scheduledtasks', requireJellyfinAuth, (c) => c.json([]));
+  app.get('/system/configuration/network', requireJellyfinAuth, (c) =>
+    c.json({
+      BaseUrl: '',
+      EnableHttps: false,
+      EnableIPv4: true,
+      EnableIPv6: false,
+      EnableRemoteAccess: true,
+    }),
+  );
   app.get('/system/activitylog/entries', requireJellyfinAuth, (c) =>
     c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 }),
   );
