@@ -163,7 +163,6 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
       status: null,
       step: 1,
       adminTab: 'overview',
-      storageTab: 'sa',
       flash: null,
       settings: null,
       storages: [],
@@ -184,11 +183,6 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
     const params = new URLSearchParams(location.search);
     if (params.get('step')) state.step = Number(params.get('step')) || 1;
     if (params.get('tab')) state.adminTab = params.get('tab');
-    if (params.get('oauth') === 'ok') {
-      state.flash = { type: 'ok', text: 'Google Drive OAuth 授权成功，已保存凭证！' };
-    } else if (params.get('oauth_error')) {
-      state.flash = { type: 'err', text: params.get('oauth_error') };
-    }
 
     function setFlash(type, text) {
       state.flash = { type, text };
@@ -361,24 +355,6 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
         } else {
           setFlash('err', '网盘已保存，但连接测试失败：' + test.error);
         }
-      } catch (err) {
-        setFlash('err', err.message);
-      }
-    }
-
-    async function handleStartOAuth(e) {
-      e.preventDefault();
-      const storageId = document.getElementById('oa-id').value.trim() || 'gdrive-main';
-      const name = document.getElementById('oa-name').value.trim() || 'Google Drive';
-      const clientId = document.getElementById('oa-cid').value.trim();
-      const clientSecret = document.getElementById('oa-csec').value.trim();
-      const returnTo = state.mode === 'setup' ? '/setup?step=3' : '/admin?tab=storages';
-      try {
-        const res = await api('/api/admin/oauth/gdrive/start', {
-          method: 'POST',
-          body: JSON.stringify({ storageId, name, clientId, clientSecret, returnTo }),
-        });
-        location.href = res.authUrl;
       } catch (err) {
         setFlash('err', err.message);
       }
@@ -585,75 +561,33 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
     }
 
     function renderStorageForms() {
-      const callbackUrl = location.origin + '/api/oauth/gdrive/callback';
       return \`
-        <div class="tabs">
-          <button class="tab \${state.storageTab === 'sa' ? 'active' : ''}" onclick="state.storageTab='sa';render()">Service Account JSON（推荐）</button>
-          <button class="tab \${state.storageTab === 'oauth' ? 'active' : ''}" onclick="state.storageTab='oauth';render()">Google OAuth2 一键授权</button>
-        </div>
-        \${state.storageTab === 'sa' ? \`
-          <details class="guide">
-            <summary>如何获取 Google Service Account JSON？（3 步指引）</summary>
-            <ol>
-              <li>打开 <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank">Google Cloud Console</a>，启用 <b>Google Drive API</b>。</li>
-              <li>进入 <b>IAM &amp; Admin → Service Accounts</b> 创建服务账号，在 <b>Keys</b> 中新增并下载 JSON 密钥文件。</li>
-              <li>在 Google Drive 网页里，把你的影视文件夹「共享（查看者）」给 JSON 里的 <code>client_email</code>。</li>
-            </ol>
-          </details>
-          <form onsubmit="handleSaveSa(event)">
-            <div class="row">
-              <div class="field">
-                <label>存储 ID</label>
-                <input id="sa-id" value="gdrive-main" required />
-              </div>
-              <div class="field">
-                <label>显示名称</label>
-                <input id="sa-name" value="Google Drive" required />
-              </div>
+        <details class="guide" open>
+          <summary>如何获取 Google Service Account JSON？（3 步指引，永久有效）</summary>
+          <ol>
+            <li>打开 <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank">Google Cloud Console</a>，启用 <b>Google Drive API</b>。</li>
+            <li>进入 <b>IAM &amp; Admin → Service Accounts</b> 创建服务账号，在 <b>Keys</b> 中新增并下载 JSON 密钥文件。</li>
+            <li>在 Google Drive 网页里，把你的影视文件夹（或共享云端硬盘）「共享（查看者）」给 JSON 里的 <code>client_email</code>。</li>
+          </ol>
+        </details>
+        <form onsubmit="handleSaveSa(event)">
+          <div class="row">
+            <div class="field">
+              <label>存储 ID</label>
+              <input id="sa-id" value="gdrive-main" required />
             </div>
             <div class="field">
-              <label>上传或粘贴 Service Account JSON 文件内容</label>
-              <input type="file" accept=".json,application/json" onchange="readJsonFile(this)" style="margin-bottom:8px;padding:7px;" />
-              <textarea id="sa-json" placeholder='{"type":"service_account","client_email":"...","private_key":"-----BEGIN PRIVATE KEY-----\\n..."}' required></textarea>
+              <label>显示名称</label>
+              <input id="sa-name" value="Google Drive" required />
             </div>
-            <button class="btn btn-primary" type="submit">保存并测试连接</button>
-          </form>
-        \` : \`
-          <details class="guide">
-            <summary>如何配置 Google OAuth2？（可访问本人全部网盘与共享盘）</summary>
-            <ol>
-              <li>在 Google Cloud Console → <b>APIs &amp; Services → Credentials</b> 创建 <b>OAuth client ID (Web application)</b>。</li>
-              <li>将下方回调 URL 添加到 <b>Authorized redirect URIs</b>：<br/>
-                <code class="mono">\${esc(callbackUrl)}</code>
-                <button type="button" class="btn btn-sm" style="margin-left:6px" onclick="copyText('\${esc(callbackUrl)}')">复制</button>
-              </li>
-              <li>填入 Client ID 与 Client Secret，点击授权登录 Google 账号即可自动保存 <code>refresh_token</code>。</li>
-            </ol>
-          </details>
-          <form onsubmit="handleStartOAuth(event)">
-            <div class="row">
-              <div class="field">
-                <label>存储 ID</label>
-                <input id="oa-id" value="gdrive-main" required />
-              </div>
-              <div class="field">
-                <label>显示名称</label>
-                <input id="oa-name" value="我的 Google Drive" required />
-              </div>
-            </div>
-            <div class="row">
-              <div class="field">
-                <label>Client ID</label>
-                <input id="oa-cid" placeholder="xxxx.apps.googleusercontent.com" required />
-              </div>
-              <div class="field">
-                <label>Client Secret</label>
-                <input id="oa-csec" type="password" required />
-              </div>
-            </div>
-            <button class="btn btn-primary" type="submit">前往 Google 授权连接</button>
-          </form>
-        \`}
+          </div>
+          <div class="field">
+            <label>上传或粘贴 Service Account JSON 文件内容</label>
+            <input type="file" accept=".json,application/json" onchange="readJsonFile(this)" style="margin-bottom:8px;padding:7px;" />
+            <textarea id="sa-json" placeholder='{"type":"service_account","client_email":"...","private_key":"-----BEGIN PRIVATE KEY-----\\n..."}' required></textarea>
+          </div>
+          <button class="btn btn-primary" type="submit">保存并测试连接</button>
+        </form>
       \`;
     }
 
