@@ -14,7 +14,11 @@ echo "Downloading jellyfin-web from ${DEB_URL}..."
 curl -fSL "$DEB_URL" -o "$TMP_DIR/jellyfin-web.deb"
 
 echo "Extracting static assets..."
-(cd "$TMP_DIR" && ar x jellyfin-web.deb && tar -xf data.tar.*)
+if command -v dpkg-deb >/dev/null 2>&1; then
+  dpkg-deb -x "$TMP_DIR/jellyfin-web.deb" "$TMP_DIR"
+else
+  (cd "$TMP_DIR" && ar x jellyfin-web.deb && tar -xf data.tar.*)
+fi
 
 mkdir -p "$ROOT_DIR/public"
 rm -rf "$ROOT_DIR/public/web"

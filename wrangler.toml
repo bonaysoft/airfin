@@ -12,12 +12,12 @@ ENABLE_MOCK_STORAGE = "false"
 [[d1_databases]]
 binding = "DB"
 database_name = "airfin-db"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "ff324905-026e-4fea-93be-674c1f3ed0bd"
 migrations_dir = "drizzle"
 
 [[kv_namespaces]]
 binding = "KV"
-id = "00000000000000000000000000000000"
+id = "6a818961ba7245df990bbff11f3dd57f"
 
 [triggers]
 crons = ["*/15 * * * *"]
