@@ -625,15 +625,36 @@ export class SyncEngine {
         .from(mediaItems)
         .where(and(eq(mediaItems.libraryId, library.id), eq(mediaItems.type, 'Series')));
       const targetSort = makeSortTitle(parsed.seriesTitle);
+      const targetLower = parsed.seriesTitle.toLowerCase();
       series = allSeries.find(
-        (s) => s.sortTitle === targetSort || s.title.toLowerCase() === parsed.seriesTitle.toLowerCase(),
+        (s) =>
+          s.sortTitle === targetSort ||
+          s.title.toLowerCase() === targetLower ||
+          (s.originalTitle ? s.originalTitle.toLowerCase() === targetLower : false),
       );
     }
 
     if (!series) {
       if (!tmdbId && this.tmdb.isConfigured) {
         tmdbId = (await this.tmdb.searchSeries(parsed.seriesTitle, parsed.seriesYear)) ?? undefined;
+        if (tmdbId) {
+          const rows = await this.db
+            .select()
+            .from(mediaItems)
+            .where(
+              and(
+                eq(mediaItems.libraryId, library.id),
+                eq(mediaItems.type, 'Series'),
+                eq(mediaItems.tmdbId, tmdbId),
+              ),
+            )
+            .limit(1);
+          series = rows[0];
+        }
       }
+    }
+
+    if (!series) {
       const seriesMeta = tmdbId && this.tmdb.isConfigured ? await this.tmdb.getSeries(tmdbId) : null;
       const seriesTitle = seriesMeta?.title ?? parsed.seriesTitle;
       const seriesRow: MediaItemRow = {
