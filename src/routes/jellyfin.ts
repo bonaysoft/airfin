@@ -2107,9 +2107,100 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     }
     return c.json({});
   });
-  app.get('/system/activitylog/entries', requireJellyfinAuth, (c) =>
-    c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 }),
-  );
+  app.get('/system/activitylog/entries', requireJellyfinAuth, async (c) => {
+    if (!requireAdminUser(c)) {
+      return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
+    }
+
+    const db = c.get('db');
+    const startIndex = Math.max(0, Number(c.req.query('startIndex') || c.req.query('StartIndex') || 0));
+    const limit = Math.min(100, Math.max(1, Number(c.req.query('limit') || c.req.query('Limit') || 20)));
+    const hasUserIdParam = (c.req.query('hasUserId') || c.req.query('HasUserId') || '').toLowerCase();
+
+    interface ActivityEntry {
+      Id: number;
+      Name: string;
+      ShortOverview?: string;
+      Type: string;
+      ItemId?: string;
+      Date: string;
+      UserId?: string;
+      Severity: 'Information' | 'Warning' | 'Error';
+    }
+
+    const entries: ActivityEntry[] = [];
+
+    // User activities: recent logins & playback
+    if (hasUserIdParam !== 'false') {
+      const recentSessions = await db
+        .select({ session: userSessions, user: users })
+        .from(userSessions)
+        .innerJoin(users, eq(userSessions.userId, users.id))
+        .orderBy(desc(userSessions.lastActiveAt))
+        .limit(20);
+
+      for (const { session, user } of recentSessions) {
+        entries.push({
+          Id: 0,
+          Name: `${user.username} 已在 ${session.client} (${session.deviceName}) 登录`,
+          Type: 'AuthenticationSucceeded',
+          Date: session.lastActiveAt,
+          UserId: user.id,
+          Severity: 'Information',
+        });
+      }
+
+      const recentPlaybacks = await db
+        .select({ pb: userPlayback, user: users, item: mediaItems })
+        .from(userPlayback)
+        .innerJoin(users, eq(userPlayback.userId, users.id))
+        .innerJoin(mediaItems, eq(userPlayback.itemId, mediaItems.id))
+        .orderBy(desc(userPlayback.updatedAt))
+        .limit(20);
+
+      for (const { pb, user, item } of recentPlaybacks) {
+        const action = pb.isPlayed ? '看完了' : pb.positionTicks > 0 ? '正在观看' : '收藏/更新了';
+        entries.push({
+          Id: 0,
+          Name: `${user.username} ${action} ${item.title}`,
+          Type: pb.isPlayed ? 'VideoPlaybackStopped' : 'VideoPlayback',
+          ItemId: item.id,
+          Date: pb.lastPlayedAt ?? pb.updatedAt,
+          UserId: user.id,
+          Severity: 'Information',
+        });
+      }
+    }
+
+    // System activities: cloud storage sync records
+    if (hasUserIdParam !== 'true') {
+      const states = await db.select().from(syncState);
+      for (const s of states) {
+        const date = s.lastSyncedAt ?? s.updatedAt;
+        entries.push({
+          Id: 0,
+          Name:
+            s.status === 'error'
+              ? `网盘 ${s.storageId} 同步异常`
+              : `网盘 ${s.storageId} 同步完成 (+${s.itemsAdded} / ~${s.itemsUpdated} / -${s.itemsDeleted})`,
+          ShortOverview: s.lastError ?? undefined,
+          Type: 'LibrarySync',
+          Date: date,
+          Severity: s.status === 'error' ? 'Error' : 'Information',
+        });
+      }
+    }
+
+    entries.sort((a, b) => b.Date.localeCompare(a.Date));
+    const numbered = entries.map((e, idx) => ({ ...e, Id: idx + 1 }));
+    const paged = numbered.slice(startIndex, startIndex + limit);
+
+    return c.json({
+      Items: paged,
+      TotalRecordCount: numbered.length,
+      StartIndex: startIndex,
+    });
+  });
   app.get('/system/info/storage', requireJellyfinAuth, async (c) => {
     const db = c.get('db');
     const allLibs = await db.select().from(libraries).orderBy(asc(libraries.name));
