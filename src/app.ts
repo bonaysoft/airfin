@@ -25,18 +25,6 @@ export function createApp(options?: CreateAppOptions): Hono<AppContext> {
     cors({
       origin: '*',
       allowMethods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-      allowHeaders: [
-        'Content-Type',
-        'Authorization',
-        'X-Emby-Authorization',
-        'X-Emby-Token',
-        'X-MediaBrowser-Token',
-        'X-Admin-Token',
-        'X-Webhook-Secret',
-        'X-HolyArrs-Signature',
-        'X-Hub-Signature-256',
-        'X-Api-Key',
-      ],
     }),
   );
 
