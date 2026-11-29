@@ -160,11 +160,27 @@ export class SyncEngine {
     libraryId?: string;
     fullResync?: boolean;
   }): Promise<SyncResult[]> {
-    const allLibs = options?.libraryId
-      ? await this.db.select().from(libraries).where(eq(libraries.id, options.libraryId))
-      : options?.storageId
-        ? await this.db.select().from(libraries).where(eq(libraries.storageId, options.storageId))
-        : await this.db.select().from(libraries);
+    // Always sync all libraries sharing a storageId together so the shared storage cursor
+    // never skips sibling libraries or treats sibling library files as out-of-scope.
+    let targetStorageIds: string[] | null = null;
+    if (options?.libraryId) {
+      const [lib] = await this.db
+        .select()
+        .from(libraries)
+        .where(eq(libraries.id, options.libraryId))
+        .limit(1);
+      if (!lib) return [];
+      targetStorageIds = [lib.storageId];
+    } else if (options?.storageId) {
+      targetStorageIds = [options.storageId];
+    }
+
+    const allLibs = targetStorageIds
+      ? await this.db
+          .select()
+          .from(libraries)
+          .where(eq(libraries.storageId, targetStorageIds[0]!))
+      : await this.db.select().from(libraries);
 
     const byStorage = new Map<string, LibraryRow[]>();
     for (const lib of allLibs) {
@@ -223,13 +239,12 @@ export class SyncEngine {
     });
 
     try {
-      // Single library with explicit folder ID vs multiple libraries sharing root
-      const rootFolderArg = libs.length === 1 ? libs[0]!.rootFolderId : 'root';
+      const rootFolderIds = Array.from(new Set(libs.map((l) => l.rootFolderId)));
       let hasMore = true;
       let pages = 0;
 
       while (hasMore && pages < 50) {
-        const batch = await provider.listChanges(cursor, rootFolderArg);
+        const batch = await provider.listChanges(cursor, rootFolderIds);
         pages++;
 
         // Process videos before subtitles so subtitles can immediately link to new videos
@@ -248,9 +263,13 @@ export class SyncEngine {
           let targetLib: LibraryRow | undefined;
           let adjustedFile = file;
 
-          if (libs.length === 1) {
+          if (file.rootFolderId) {
+            targetLib = libs.find((l) => l.rootFolderId === file.rootFolderId);
+          }
+          if (!targetLib && libs.length === 1) {
             targetLib = libs[0];
-          } else {
+          }
+          if (!targetLib) {
             const matched = this.matchLibraryForPath(libs, file.path);
             if (!matched) continue;
             targetLib = matched.library;

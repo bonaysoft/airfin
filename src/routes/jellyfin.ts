@@ -140,7 +140,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
   // System & Public Endpoints
   // =========================================================
 
-  app.get('/System/Info/Public', (c) => {
+  app.get('/system/info/public', (c) => {
     const info = getServerInfo(c.env);
     return c.json({
       LocalAddress: new URL(c.req.url).origin,
@@ -153,18 +153,53 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     });
   });
 
-  app.get('/System/Ping', (c) => c.text('Airfin'));
-  app.post('/System/Ping', (c) => c.text('Airfin'));
+  app.get('/system/ping', (c) => c.text('Airfin'));
+  app.post('/system/ping', (c) => c.text('Airfin'));
 
-  app.get('/System/Info', requireJellyfinAuth, (c) => {
+  app.get('/system/info', requireJellyfinAuth, (c) => {
     return c.json(getServerInfo(c.env));
   });
+
+  // Jellyfin Desktop / Web client startup & branding endpoints
+  app.get('/users/public', (c) => c.json([]));
+
+  app.get('/branding/configuration', (c) =>
+    c.json({
+      LoginDisclaimer: '',
+      CustomCss: '',
+      SplashscreenEnabled: false,
+    }),
+  );
+
+  app.get('/quickconnect/enabled', (c) => c.json(false));
+
+  app.get('/displaypreferences/usersettings', requireJellyfinAuth, (c) => {
+    const client = c.req.query('client') || c.req.query('Client') || 'emby';
+    return c.json({
+      Id: 'usersettings',
+      SortBy: 'SortName',
+      RememberIndexing: false,
+      PrimaryImageHeight: 250,
+      PrimaryImageWidth: 250,
+      CustomPrefs: {},
+      ScrollDirection: 'Horizontal',
+      ShowBackdrop: true,
+      RememberSorting: false,
+      SortOrder: 'Ascending',
+      ShowSidebar: false,
+      Client: client,
+    });
+  });
+
+  app.post('/displaypreferences/usersettings', requireJellyfinAuth, (c) => c.body(null, 204));
+
+  app.post('/sessions/capabilities/full', requireJellyfinAuth, (c) => c.body(null, 204));
 
   // =========================================================
   // Authentication & Users
   // =========================================================
 
-  app.post('/Users/AuthenticateByName', async (c) => {
+  app.post('/users/authenticatebyname', async (c) => {
     const body = (await c.req.json()) as {
       Username?: string;
       username?: string;
@@ -224,12 +259,12 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     });
   });
 
-  app.get('/Users/Me', requireJellyfinAuth, (c) => {
+  app.get('/users/me', requireJellyfinAuth, (c) => {
     const user = c.get('currentUser')!;
     return c.json(formatUserDto(user, c.env.SERVER_ID || 'airfin-server-0001'));
   });
 
-  app.get('/Users/:userId', requireJellyfinAuth, async (c) => {
+  app.get('/users/:userId', requireJellyfinAuth, async (c) => {
     const currentUser = c.get('currentUser')!;
     const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
@@ -245,13 +280,13 @@ export function createJellyfinRoutes(): Hono<AppContext> {
   // Native Jellyfin Library Refresh Endpoints
   // =========================================================
 
-  app.post('/Library/Refresh', requireJellyfinOrAdminAuth, async (c) => {
+  app.post('/library/refresh', requireJellyfinOrAdminAuth, async (c) => {
     const engine = c.get('syncEngine');
     const results = await engine.syncStorages();
     return c.json({ ok: true, results });
   });
 
-  app.post('/Library/Media/Updated', requireJellyfinOrAdminAuth, async (c) => {
+  app.post('/library/media/updated', requireJellyfinOrAdminAuth, async (c) => {
     const engine = c.get('syncEngine');
     const body = (await c.req.json().catch(() => ({}))) as {
       Updates?: Array<{ Path?: string; UpdateType?: string }>;
@@ -294,7 +329,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
   // Libraries & Browsing
   // =========================================================
 
-  app.get('/Users/:userId/Views', requireJellyfinAuth, async (c) => {
+  app.get('/users/:userId/views', requireJellyfinAuth, async (c) => {
     const currentUser = c.get('currentUser')!;
     const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
@@ -317,8 +352,8 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     });
   });
 
-  // Must be registered BEFORE /Users/:userId/Items/:itemId
-  app.get('/Users/:userId/Items/Latest', requireJellyfinAuth, async (c) => {
+  // Must be registered BEFORE /users/:userId/items/:itemId
+  app.get('/users/:userId/items/latest', requireJellyfinAuth, async (c) => {
     const currentUser = c.get('currentUser')!;
     const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
@@ -372,8 +407,8 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     );
   });
 
-  // Must be registered BEFORE /Users/:userId/Items/:itemId
-  app.get('/Users/:userId/Items/Resume', requireJellyfinAuth, async (c) => {
+  // Must be registered BEFORE /users/:userId/items/:itemId
+  app.get('/users/:userId/items/resume', requireJellyfinAuth, async (c) => {
     const currentUser = c.get('currentUser')!;
     const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
@@ -442,7 +477,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     });
   });
 
-  app.get('/Users/:userId/Items', requireJellyfinAuth, async (c) => {
+  app.get('/users/:userId/items', requireJellyfinAuth, async (c) => {
     const currentUser = c.get('currentUser')!;
     const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
@@ -585,7 +620,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     });
   });
 
-  app.get('/Users/:userId/Items/:itemId', requireJellyfinAuth, async (c) => {
+  app.get('/users/:userId/items/:itemId', requireJellyfinAuth, async (c) => {
     const currentUser = c.get('currentUser')!;
     const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
@@ -639,7 +674,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
   // Shows: NextUp, Seasons, Episodes
   // =========================================================
 
-  app.get('/Shows/NextUp', requireJellyfinAuth, async (c) => {
+  app.get('/shows/nextup', requireJellyfinAuth, async (c) => {
     const currentUser = c.get('currentUser')!;
     const reqUserId = c.req.query('UserId') || c.req.query('userId');
     const targetId = resolveTargetUserId(currentUser, reqUserId);
@@ -760,7 +795,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     });
   });
 
-  app.get('/Shows/:seriesId/Seasons', requireJellyfinAuth, async (c) => {
+  app.get('/shows/:seriesId/seasons', requireJellyfinAuth, async (c) => {
     const currentUser = c.get('currentUser')!;
     const reqUserId = c.req.query('UserId') || c.req.query('userId');
     const targetId = resolveTargetUserId(currentUser, reqUserId);
@@ -810,7 +845,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     });
   });
 
-  app.get('/Shows/:seriesId/Episodes', requireJellyfinAuth, async (c) => {
+  app.get('/shows/:seriesId/episodes', requireJellyfinAuth, async (c) => {
     const currentUser = c.get('currentUser')!;
     const reqUserId = c.req.query('UserId') || c.req.query('userId');
     const targetId = resolveTargetUserId(currentUser, reqUserId);
@@ -919,8 +954,8 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     });
   };
 
-  app.get('/Items/:itemId/Images/:imageType', handleImageRedirect);
-  app.get('/Items/:itemId/Images/:imageType/:imageIndex', handleImageRedirect);
+  app.get('/items/:itemId/images/:imageType', handleImageRedirect);
+  app.get('/items/:itemId/images/:imageType/:imageIndex', handleImageRedirect);
 
   // =========================================================
   // PlaybackInfo, 302 Direct Stream & External Subtitles
@@ -948,8 +983,8 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     });
   };
 
-  app.post('/Items/:itemId/PlaybackInfo', requireJellyfinAuth, handlePlaybackInfo);
-  app.get('/Items/:itemId/PlaybackInfo', requireJellyfinAuth, handlePlaybackInfo);
+  app.post('/items/:itemId/playbackinfo', requireJellyfinAuth, handlePlaybackInfo);
+  app.get('/items/:itemId/playbackinfo', requireJellyfinAuth, handlePlaybackInfo);
 
   // Pure 302 DirectPlay stream redirect (never proxies video traffic)
   const handleVideoStreamRedirect = async (c: Context<AppContext>) => {
@@ -991,8 +1026,8 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     });
   };
 
-  app.get('/Videos/:itemId/stream', requireJellyfinAuth, handleVideoStreamRedirect);
-  app.get('/Videos/:itemId/:streamSegment', requireJellyfinAuth, async (c, next) => {
+  app.on(['GET', 'HEAD'], '/videos/:itemId/stream', requireJellyfinAuth, handleVideoStreamRedirect);
+  app.on(['GET', 'HEAD'], '/videos/:itemId/:streamSegment', requireJellyfinAuth, async (c, next) => {
     const seg = c.req.param('streamSegment');
     if (/^stream(?:\.[a-z0-9]+)?$/i.test(seg)) {
       return handleVideoStreamRedirect(c);
@@ -1002,7 +1037,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
 
   // External subtitles endpoint: /Videos/:itemId/:sourceId/Subtitles/:index/Stream.:format
   app.get(
-    '/Videos/:itemId/:sourceId/Subtitles/:index/:streamFormat',
+    '/videos/:itemId/:sourceId/subtitles/:index/:streamFormat',
     requireJellyfinAuth,
     async (c) => {
       const currentUser = c.get('currentUser')!;
@@ -1113,7 +1148,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     }
   }
 
-  app.post('/Sessions/Playing', requireJellyfinAuth, async (c) => {
+  app.post('/sessions/playing', requireJellyfinAuth, async (c) => {
     const currentUser = c.get('currentUser')!;
     const body = (await c.req.json().catch(() => ({}))) as {
       ItemId?: string;
@@ -1131,7 +1166,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     return c.body(null, 204);
   });
 
-  app.post('/Sessions/Playing/Progress', requireJellyfinAuth, async (c) => {
+  app.post('/sessions/playing/progress', requireJellyfinAuth, async (c) => {
     const currentUser = c.get('currentUser')!;
     const body = (await c.req.json().catch(() => ({}))) as {
       ItemId?: string;
@@ -1149,7 +1184,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     return c.body(null, 204);
   });
 
-  app.post('/Sessions/Playing/Stopped', requireJellyfinAuth, async (c) => {
+  app.post('/sessions/playing/stopped', requireJellyfinAuth, async (c) => {
     const currentUser = c.get('currentUser')!;
     const body = (await c.req.json().catch(() => ({}))) as {
       ItemId?: string;
@@ -1167,7 +1202,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     return c.body(null, 204);
   });
 
-  app.post('/Users/:userId/PlayedItems/:itemId', requireJellyfinAuth, async (c) => {
+  app.post('/users/:userId/playeditems/:itemId', requireJellyfinAuth, async (c) => {
     const currentUser = c.get('currentUser')!;
     const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
@@ -1218,7 +1253,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     });
   });
 
-  app.delete('/Users/:userId/PlayedItems/:itemId', requireJellyfinAuth, async (c) => {
+  app.delete('/users/:userId/playeditems/:itemId', requireJellyfinAuth, async (c) => {
     const currentUser = c.get('currentUser')!;
     const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);

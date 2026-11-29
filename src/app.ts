@@ -22,7 +22,7 @@ export function createApp(options?: CreateAppOptions): Hono<AppContext> {
     '*',
     cors({
       origin: '*',
-      allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowMethods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       allowHeaders: [
         'Content-Type',
         'Authorization',
@@ -80,6 +80,20 @@ export function createApp(options?: CreateAppOptions): Hono<AppContext> {
   });
 
   app.notFound((c) => c.json({ error: 'Not Found' }, 404));
+
+  // Case-insensitive routing for Jellyfin API paths (non-/api/ routes)
+  const originalFetch = app.fetch.bind(app);
+  app.fetch = (request, env, executionCtx) => {
+    const url = new URL(request.url);
+    if (!url.pathname.toLowerCase().startsWith('/api/')) {
+      const lowerPath = url.pathname.toLowerCase();
+      if (lowerPath !== url.pathname) {
+        url.pathname = lowerPath;
+        request = new Request(url.toString(), request);
+      }
+    }
+    return originalFetch(request, env, executionCtx);
+  };
 
   return app;
 }

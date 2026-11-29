@@ -96,7 +96,7 @@ describe('GoogleDriveProvider', () => {
 
     const redirectUrl = await provider1.getRedirectUrl('file_abc123');
     expect(redirectUrl).toBe(
-      'https://www.googleapis.com/drive/v3/files/file_abc123?alt=media&access_token=ya29.test-token',
+      'https://www.googleapis.com/drive/v3/files/file_abc123?alt=media&supportsAllDrives=true&access_token=ya29.test-token',
     );
     expect(kv.put).toHaveBeenCalledTimes(1);
 
@@ -206,5 +206,159 @@ describe('GoogleDriveProvider', () => {
     // Read small file
     const srt = await provider.readSmallFile('sub-1');
     expect(srt).toContain('Hello World');
+  });
+
+  it('handles multi-library shared storageId without cross-library deletion or cursor drift', async () => {
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === 'https://oauth2.googleapis.com/token') {
+        return new Response(
+          JSON.stringify({ access_token: 'ya29.shared-token', expires_in: 3600 }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/changes/startPageToken')) {
+        return new Response(JSON.stringify({ startPageToken: '200' }), { status: 200 });
+      }
+      if (url.includes('/files?q=') && url.includes('folder-movies')) {
+        return new Response(
+          JSON.stringify({
+            files: [
+              {
+                id: 'mov-1',
+                name: 'Inception (2010) {tmdb-27205}.mkv',
+                mimeType: 'video/x-matroska',
+                size: '1000000',
+                parents: ['folder-movies'],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/files?q=') && url.includes('folder-shows')) {
+        return new Response(
+          JSON.stringify({
+            files: [
+              {
+                id: 'show-dir',
+                name: 'Severance (2022) {tmdb-95396}',
+                mimeType: 'application/vnd.google-apps.folder',
+                parents: ['folder-shows'],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/files?q=') && url.includes('show-dir')) {
+        return new Response(
+          JSON.stringify({
+            files: [
+              {
+                id: 'ep-1',
+                name: 'S01E01.mkv',
+                mimeType: 'video/x-matroska',
+                size: '500000',
+                parents: ['show-dir'],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/files/show-dir?fields=')) {
+        return new Response(
+          JSON.stringify({
+            id: 'show-dir',
+            name: 'Severance (2022) {tmdb-95396}',
+            parents: ['folder-shows'],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/files/outside-dir?fields=')) {
+        return new Response(
+          JSON.stringify({
+            id: 'outside-dir',
+            name: 'Random',
+            parents: ['some-other-root'],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/changes?pageToken=200')) {
+        return new Response(
+          JSON.stringify({
+            newStartPageToken: '205',
+            changes: [
+              {
+                // Update in Shows library must NOT be treated as outside Movies
+                fileId: 'ep-2',
+                removed: false,
+                file: {
+                  id: 'ep-2',
+                  name: 'S01E02.mkv',
+                  mimeType: 'video/x-matroska',
+                  size: '510000',
+                  parents: ['show-dir'],
+                  trashed: false,
+                },
+              },
+              {
+                // File moved outside BOTH libraries should emit delete
+                fileId: 'outside-file',
+                removed: false,
+                file: {
+                  id: 'outside-file',
+                  name: 'Old.mkv',
+                  mimeType: 'video/x-matroska',
+                  parents: ['outside-dir'],
+                  trashed: false,
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('Not Found', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const provider = new GoogleDriveProvider(
+      'gdrive-shared',
+      { clientId: 'cid', clientSecret: 'csec', refreshToken: 'rtok' },
+      { fetchFn },
+    );
+
+    // Initial scan across both roots
+    const init = await provider.listChanges(null, ['folder-movies', 'folder-shows']);
+    expect(init.nextCursor).toBe('200');
+    expect(init.changes).toHaveLength(2);
+    expect(init.changes.find((c) => c.remoteId === 'mov-1')?.file?.rootFolderId).toBe(
+      'folder-movies',
+    );
+    expect(init.changes.find((c) => c.remoteId === 'ep-1')?.file?.rootFolderId).toBe(
+      'folder-shows',
+    );
+
+    // Incremental sync across both roots
+    const inc = await provider.listChanges('200', ['folder-movies', 'folder-shows']);
+    expect(inc.nextCursor).toBe('205');
+    expect(inc.changes).toEqual([
+      {
+        type: 'upsert',
+        remoteId: 'ep-2',
+        file: expect.objectContaining({
+          remoteId: 'ep-2',
+          path: 'Severance (2022) {tmdb-95396}/S01E02.mkv',
+          rootFolderId: 'folder-shows',
+        }),
+      },
+      {
+        type: 'delete',
+        remoteId: 'outside-file',
+      },
+    ]);
   });
 });

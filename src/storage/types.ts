@@ -5,6 +5,7 @@ export interface StorageFile {
   size: number;
   mimeType?: string;
   parentId?: string;
+  rootFolderId?: string;
   modifiedTime?: string;
   isFolder?: boolean;
 }
@@ -23,7 +24,10 @@ export interface StorageChangesResult {
 
 export interface StorageProvider {
   readonly storageId: string;
-  listChanges(cursor?: string | null, rootFolderId?: string): Promise<StorageChangesResult>;
+  listChanges(
+    cursor?: string | null,
+    rootFolderIds?: string | string[],
+  ): Promise<StorageChangesResult>;
   resolveByPath(path: string, rootFolderId?: string): Promise<StorageFile | null>;
   getRedirectUrl(remoteId: string): Promise<string>;
   readSmallFile(remoteId: string): Promise<string>;

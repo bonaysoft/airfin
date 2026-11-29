@@ -45,6 +45,24 @@ function matchesRoot(filePath: string, rootFolderId?: string): string | null {
   return null;
 }
 
+function matchAnyRoot(
+  filePath: string,
+  roots: string[],
+): { rootFolderId: string; relativePath: string } | null {
+  // Prefer specific non-root prefixes first
+  for (const r of roots) {
+    if (!r || r === 'root' || r === '/') continue;
+    const rel = matchesRoot(filePath, r);
+    if (rel !== null) return { rootFolderId: r, relativePath: rel };
+  }
+  const wildcard = roots.find((r) => !r || r === 'root' || r === '/');
+  if (wildcard !== undefined) {
+    const rel = matchesRoot(filePath, wildcard);
+    if (rel !== null) return { rootFolderId: wildcard || 'root', relativePath: rel };
+  }
+  return null;
+}
+
 export class MockStorageProvider implements StorageProvider {
   public readonly storageId: string;
   private readonly kv?: KVNamespace;
@@ -140,24 +158,30 @@ export class MockStorageProvider implements StorageProvider {
 
   public async listChanges(
     cursor?: string | null,
-    rootFolderId?: string,
+    rootFolderIds: string | string[] = 'root',
   ): Promise<StorageChangesResult> {
     const state = await this.loadState();
+    const roots = Array.isArray(rootFolderIds)
+      ? rootFolderIds.length > 0
+        ? Array.from(new Set(rootFolderIds))
+        : ['root']
+      : [rootFolderIds || 'root'];
 
     if (!cursor) {
       const changes: StorageChange[] = [];
       for (const entry of Object.values(state.files)) {
-        const relPath = matchesRoot(entry.path, rootFolderId);
-        if (relPath === null) continue;
+        const matched = matchAnyRoot(entry.path, roots);
+        if (!matched) continue;
         changes.push({
           type: 'upsert',
           remoteId: entry.remoteId,
           file: {
             remoteId: entry.remoteId,
-            name: baseName(relPath),
-            path: relPath,
+            name: baseName(matched.relativePath),
+            path: matched.relativePath,
             size: entry.size,
             mimeType: entry.mimeType,
+            rootFolderId: matched.rootFolderId,
             modifiedTime: entry.modifiedTime,
             isFolder: false,
           },
@@ -174,8 +198,8 @@ export class MockStorageProvider implements StorageProvider {
     const changes: StorageChange[] = [];
     for (const log of state.changelog) {
       if (log.seq <= since) continue;
-      const relPath = matchesRoot(log.path, rootFolderId);
-      if (relPath === null) continue;
+      const matched = matchAnyRoot(log.path, roots);
+      if (!matched) continue;
 
       if (log.type === 'delete') {
         changes.push({ type: 'delete', remoteId: log.remoteId });
@@ -185,10 +209,11 @@ export class MockStorageProvider implements StorageProvider {
           remoteId: log.remoteId,
           file: {
             remoteId: log.file.remoteId,
-            name: baseName(relPath),
-            path: relPath,
+            name: baseName(matched.relativePath),
+            path: matched.relativePath,
             size: log.file.size,
             mimeType: log.file.mimeType,
+            rootFolderId: matched.rootFolderId,
             modifiedTime: log.file.modifiedTime,
             isFolder: false,
           },

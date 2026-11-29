@@ -178,65 +178,75 @@ export class GoogleDriveProvider implements StorageProvider {
 
   public async listChanges(
     cursor?: string | null,
-    rootFolderId = 'root',
+    rootFolderIds: string | string[] = 'root',
   ): Promise<StorageChangesResult> {
+    const roots = Array.isArray(rootFolderIds)
+      ? rootFolderIds.length > 0
+        ? Array.from(new Set(rootFolderIds))
+        : ['root']
+      : [rootFolderIds || 'root'];
+
     if (!cursor) {
-      return this.initialScan(rootFolderId);
+      return this.initialScan(roots);
     }
-    return this.incrementalChanges(cursor, rootFolderId);
+    return this.incrementalChanges(cursor, roots);
   }
 
-  private async initialScan(rootFolderId: string): Promise<StorageChangesResult> {
+  private async initialScan(rootFolderIds: string[]): Promise<StorageChangesResult> {
     const startTokenData = await this.driveGet<{ startPageToken: string }>(
       '/changes/startPageToken?supportsAllDrives=true',
     );
 
     const changes: StorageChange[] = [];
-    const queue: Array<{ folderId: string; prefix: string }> = [
-      { folderId: rootFolderId, prefix: '' },
-    ];
-    const visited = new Set<string>([rootFolderId]);
 
-    while (queue.length > 0) {
-      const current = queue.shift()!;
-      let pageToken: string | undefined;
+    for (const rootFolderId of rootFolderIds) {
+      const queue: Array<{ folderId: string; prefix: string }> = [
+        { folderId: rootFolderId, prefix: '' },
+      ];
+      const visited = new Set<string>([rootFolderId]);
 
-      do {
-        const q = encodeURIComponent(`'${current.folderId}' in parents and trashed = false`);
-        const fields = encodeURIComponent(
-          'nextPageToken,files(id,name,mimeType,size,parents,modifiedTime)',
-        );
-        const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
-        const data = await this.driveGet<DriveFilesListResponse>(
-          `/files?q=${q}&fields=${fields}&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true${pageParam}`,
-        );
+      while (queue.length > 0) {
+        const current = queue.shift()!;
+        let pageToken: string | undefined;
 
-        for (const f of data.files ?? []) {
-          const relPath = current.prefix ? `${current.prefix}/${f.name}` : f.name;
-          if (f.mimeType === FOLDER_MIME_TYPE) {
-            if (!visited.has(f.id)) {
-              visited.add(f.id);
-              queue.push({ folderId: f.id, prefix: relPath });
-            }
-          } else {
-            changes.push({
-              type: 'upsert',
-              remoteId: f.id,
-              file: {
+        do {
+          const q = encodeURIComponent(`'${current.folderId}' in parents and trashed = false`);
+          const fields = encodeURIComponent(
+            'nextPageToken,files(id,name,mimeType,size,parents,modifiedTime)',
+          );
+          const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+          const data = await this.driveGet<DriveFilesListResponse>(
+            `/files?q=${q}&fields=${fields}&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true${pageParam}`,
+          );
+
+          for (const f of data.files ?? []) {
+            const relPath = current.prefix ? `${current.prefix}/${f.name}` : f.name;
+            if (f.mimeType === FOLDER_MIME_TYPE) {
+              if (!visited.has(f.id)) {
+                visited.add(f.id);
+                queue.push({ folderId: f.id, prefix: relPath });
+              }
+            } else {
+              changes.push({
+                type: 'upsert',
                 remoteId: f.id,
-                name: f.name,
-                path: relPath,
-                size: f.size ? Number(f.size) : 0,
-                mimeType: f.mimeType,
-                parentId: f.parents?.[0],
-                modifiedTime: f.modifiedTime,
-                isFolder: false,
-              },
-            });
+                file: {
+                  remoteId: f.id,
+                  name: f.name,
+                  path: relPath,
+                  size: f.size ? Number(f.size) : 0,
+                  mimeType: f.mimeType,
+                  parentId: f.parents?.[0],
+                  rootFolderId,
+                  modifiedTime: f.modifiedTime,
+                  isFolder: false,
+                },
+              });
+            }
           }
-        }
-        pageToken = data.nextPageToken;
-      } while (pageToken);
+          pageToken = data.nextPageToken;
+        } while (pageToken);
+      }
     }
 
     return {
@@ -248,7 +258,7 @@ export class GoogleDriveProvider implements StorageProvider {
 
   private async incrementalChanges(
     cursor: string,
-    rootFolderId: string,
+    rootFolderIds: string[],
   ): Promise<StorageChangesResult> {
     const fields = encodeURIComponent(
       'nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,mimeType,size,parents,trashed,modifiedTime))',
@@ -257,6 +267,8 @@ export class GoogleDriveProvider implements StorageProvider {
       `/changes?pageToken=${encodeURIComponent(cursor)}&fields=${fields}&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true&includeRemoved=true`,
     );
 
+    const rootSet = new Set(rootFolderIds);
+    const hasWildcardRoot = rootSet.has('root');
     const folderCache = new Map<string, { name: string; parentId?: string } | null>();
     const changes: StorageChange[] = [];
 
@@ -269,15 +281,16 @@ export class GoogleDriveProvider implements StorageProvider {
         continue;
       }
 
-      const resolvedPath = await this.resolveAncestorPath(
+      const resolved = await this.resolveAncestorPath(
         ch.file.name,
         ch.file.parents?.[0],
-        rootFolderId,
+        rootSet,
+        hasWildcardRoot,
         folderCache,
       );
 
-      if (resolvedPath === null) {
-        // File is outside this library's rootFolderId; if previously tracked, delete it.
+      if (resolved === null) {
+        // File is outside all configured library roots for this storageId; if previously tracked, remove it.
         changes.push({ type: 'delete', remoteId: ch.fileId });
         continue;
       }
@@ -288,10 +301,11 @@ export class GoogleDriveProvider implements StorageProvider {
         file: {
           remoteId: ch.file.id,
           name: ch.file.name,
-          path: resolvedPath,
+          path: resolved.path,
           size: ch.file.size ? Number(ch.file.size) : 0,
           mimeType: ch.file.mimeType,
           parentId: ch.file.parents?.[0],
+          rootFolderId: resolved.rootFolderId,
           modifiedTime: ch.file.modifiedTime,
           isFolder: false,
         },
@@ -306,16 +320,20 @@ export class GoogleDriveProvider implements StorageProvider {
   private async resolveAncestorPath(
     fileName: string,
     initialParentId: string | undefined,
-    rootFolderId: string,
+    rootSet: Set<string>,
+    hasWildcardRoot: boolean,
     cache: Map<string, { name: string; parentId?: string } | null>,
-  ): Promise<string | null> {
+  ): Promise<{ path: string; rootFolderId: string } | null> {
     const segments: string[] = [fileName];
     let currentParentId = initialParentId;
     let depth = 0;
 
     while (currentParentId && depth < 20) {
-      if (currentParentId === rootFolderId) {
-        return segments.reverse().join('/');
+      if (rootSet.has(currentParentId)) {
+        return {
+          path: segments.reverse().join('/'),
+          rootFolderId: currentParentId,
+        };
       }
 
       let folderInfo = cache.get(currentParentId);
@@ -340,8 +358,11 @@ export class GoogleDriveProvider implements StorageProvider {
       depth++;
     }
 
-    if (rootFolderId === 'root') {
-      return segments.reverse().join('/');
+    if (hasWildcardRoot) {
+      return {
+        path: segments.reverse().join('/'),
+        rootFolderId: 'root',
+      };
     }
     return null;
   }
@@ -387,7 +408,7 @@ export class GoogleDriveProvider implements StorageProvider {
 
   public async getRedirectUrl(remoteId: string): Promise<string> {
     const token = await this.getAccessToken();
-    return `${DRIVE_API_BASE}/files/${encodeURIComponent(remoteId)}?alt=media&access_token=${encodeURIComponent(token)}`;
+    return `${DRIVE_API_BASE}/files/${encodeURIComponent(remoteId)}?alt=media&supportsAllDrives=true&access_token=${encodeURIComponent(token)}`;
   }
 
   public async readSmallFile(remoteId: string): Promise<string> {

@@ -281,10 +281,28 @@ describe('Jellyfin API, 302 DirectPlay, and multi-user isolation', () => {
     expect(subStream?.Language).toBe('chi');
     expect(subStream?.DeliveryUrl).toBeTruthy();
 
-    // Stream endpoint MUST return 302 redirect directly to storage URL
+    // Stream endpoint MUST return 302 redirect directly to storage URL (GET & HEAD)
     const streamRes = await req(source.DirectStreamUrl, { redirect: 'manual' });
     expect(streamRes.status).toBe(302);
     expect(streamRes.headers.get('Location')).toBe(
+      'https://mock-drive.airfin.local/v3/files/f-inception?alt=media&access_token=mock-direct-token',
+    );
+
+    const streamHeadRes = await req(source.DirectStreamUrl, {
+      method: 'HEAD',
+      redirect: 'manual',
+    });
+    expect(streamHeadRes.status).toBe(302);
+    expect(streamHeadRes.headers.get('Location')).toBe(
+      'https://mock-drive.airfin.local/v3/files/f-inception?alt=media&access_token=mock-direct-token',
+    );
+
+    const streamPlainHeadRes = await req(
+      `/videos/${inception.Id}/stream?api_key=${aliceAuth.AccessToken}`,
+      { method: 'HEAD', redirect: 'manual' },
+    );
+    expect(streamPlainHeadRes.status).toBe(302);
+    expect(streamPlainHeadRes.headers.get('Location')).toBe(
       'https://mock-drive.airfin.local/v3/files/f-inception?alt=media&access_token=mock-direct-token',
     );
 
@@ -373,5 +391,158 @@ describe('Jellyfin API, 302 DirectPlay, and multi-user isolation', () => {
       })
     ).json()) as { Items: unknown[] };
     expect(afterDel.Items).toHaveLength(0);
+  });
+
+  it('supports case-insensitive Jellyfin routes and Desktop/Web startup endpoints', async () => {
+    const { req } = createTestEnv();
+
+    // Create a user
+    await req('/api/admin/users', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer test-admin-token',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ username: 'webuser', password: 'pw', isAdmin: false }),
+    });
+
+    // Lowercase public endpoints
+    const pubLower = await req('/system/info/public');
+    expect(pubLower.status).toBe(200);
+    expect(((await pubLower.json()) as { ServerName: string }).ServerName).toBe('Airfin Test');
+
+    const usersPub = await req('/users/public');
+    expect(usersPub.status).toBe(200);
+    expect(await usersPub.json()).toEqual([]);
+
+    const branding = await req('/Branding/Configuration');
+    expect(branding.status).toBe(200);
+    expect(await branding.json()).toEqual({
+      LoginDisclaimer: '',
+      CustomCss: '',
+      SplashscreenEnabled: false,
+    });
+
+    const qc = await req('/quickconnect/enabled');
+    expect(qc.status).toBe(200);
+    expect(await qc.json()).toBe(false);
+
+    // Lowercase AuthenticateByName
+    const authRes = await req('/users/authenticatebyname', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ Username: 'webuser', Pw: 'pw' }),
+    });
+    expect(authRes.status).toBe(200);
+    const { AccessToken } = (await authRes.json()) as { AccessToken: string };
+
+    const headers = { 'X-Emby-Token': AccessToken };
+
+    // DisplayPreferences GET & POST
+    const dpGet = await req('/DisplayPreferences/usersettings?client=emby', { headers });
+    expect(dpGet.status).toBe(200);
+    expect(((await dpGet.json()) as { Id: string }).Id).toBe('usersettings');
+
+    const dpPost = await req('/displaypreferences/usersettings', {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ Id: 'usersettings' }),
+    });
+    expect(dpPost.status).toBe(204);
+
+    // Sessions/Capabilities/Full
+    const capRes = await req('/Sessions/Capabilities/Full', {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ PlayableMediaTypes: ['Video'] }),
+    });
+    expect(capRes.status).toBe(204);
+  });
+
+  it('syncs multi-library shared storageId by libraryId without deleting sibling library items', async () => {
+    const { req, mockStorage } = createTestEnv();
+    const adminHeaders = {
+      Authorization: 'Bearer test-admin-token',
+      'Content-Type': 'application/json',
+    };
+
+    const moviesLib = (
+      (await (
+        await req('/api/admin/libraries', {
+          method: 'POST',
+          headers: adminHeaders,
+          body: JSON.stringify({
+            name: 'Movies',
+            collectionType: 'movies',
+            storageId: 'mock-drive',
+            rootFolderId: 'Movies',
+          }),
+        })
+      ).json()) as { library: { id: string } }
+    ).library;
+
+    const showsLib = (
+      (await (
+        await req('/api/admin/libraries', {
+          method: 'POST',
+          headers: adminHeaders,
+          body: JSON.stringify({
+            name: 'Shows',
+            collectionType: 'tvshows',
+            storageId: 'mock-drive',
+            rootFolderId: 'Shows',
+          }),
+        })
+      ).json()) as { library: { id: string } }
+    ).library;
+
+    await req('/api/admin/users', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ username: 'u', password: 'p', isAdmin: true }),
+    });
+    const auth = (await (
+      await req('/users/authenticatebyname', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ Username: 'u', Pw: 'p' }),
+      })
+    ).json()) as { AccessToken: string; User: { Id: string } };
+    const h = { 'X-Emby-Token': auth.AccessToken };
+
+    // Initial files in both libraries
+    await mockStorage.upsertFile({ remoteId: 'm1', path: 'Movies/Dune (2021).mkv' });
+    await mockStorage.upsertFile({ remoteId: 's1', path: 'Shows/Dark (2017)/Season 01/S01E01.mkv' });
+
+    // Trigger sync with only moviesLib.id -> must sync both libraries sharing mock-drive cleanly
+    const sync1 = await req('/api/admin/sync', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ libraryId: moviesLib.id }),
+    });
+    expect(sync1.status).toBe(200);
+
+    // Add a new episode in Shows, then sync again with moviesLib.id -> Shows episode is added, not skipped or deleted
+    await mockStorage.upsertFile({ remoteId: 's2', path: 'Shows/Dark (2017)/Season 01/S01E02.mkv' });
+    const sync2 = await req('/api/admin/sync', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ libraryId: moviesLib.id }),
+    });
+    expect(sync2.status).toBe(200);
+
+    const movies = (await (
+      await req(`/users/${auth.User.Id}/items?ParentId=${moviesLib.id}&IncludeItemTypes=Movie`, {
+        headers: h,
+      })
+    ).json()) as { TotalRecordCount: number };
+    expect(movies.TotalRecordCount).toBe(1);
+
+    const episodes = (await (
+      await req(`/users/${auth.User.Id}/items?ParentId=${showsLib.id}&IncludeItemTypes=Episode&Recursive=true`, {
+        headers: h,
+      })
+    ).json()) as { TotalRecordCount: number };
+    expect(episodes.TotalRecordCount).toBe(2);
   });
 });
