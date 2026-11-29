@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
+import { upsertSetting } from '../config/runtime';
 import {
   apiKeys,
   customListItems,
@@ -2308,10 +2309,11 @@ export function createJellyfinRoutes(): Hono<AppContext> {
   );
 
   // Server Configuration & named configuration sections (prevents Dashboard spinners)
-  app.get('/system/configuration', requireJellyfinAuth, (c) =>
-    c.json({
-      ServerName: c.env.SERVER_NAME || 'Airfin',
-      UICulture: 'zh-CN',
+  app.get('/system/configuration', requireJellyfinAuth, (c) => {
+    const settings = c.get('runtimeSettings');
+    return c.json({
+      ServerName: settings.serverName,
+      UICulture: settings.tmdbLanguage || 'zh-CN',
       QuickConnectAvailable: false,
       EnableMetrics: false,
       EnableFolderView: false,
@@ -2324,8 +2326,31 @@ export function createJellyfinRoutes(): Hono<AppContext> {
       ParallelImageEncodingLimit: 1,
       CastReceiverApplications: [],
       TrickplayOptions: { EnableHwAcceleration: false, EnableHwEncoding: false },
-    }),
-  );
+    });
+  });
+
+  app.post('/system/configuration', requireJellyfinAuth, async (c) => {
+    const currentUser = c.get('currentUser')!;
+    if (!currentUser.isAdmin) return c.json({ error: 'Admin privileges required' }, 403);
+    const body = (await c.req.json().catch(() => ({}))) as {
+      ServerName?: string;
+      UICulture?: string;
+    };
+    const db = c.get('db');
+    if (body.ServerName?.trim()) {
+      await upsertSetting(db, 'server_name', body.ServerName.trim());
+    }
+    if (body.UICulture?.trim()) {
+      await upsertSetting(db, 'tmdb_language', body.UICulture.trim());
+    }
+    return c.body(null, 204);
+  });
+
+  app.post('/system/configuration/:key', requireJellyfinAuth, (c) => {
+    const currentUser = c.get('currentUser')!;
+    if (!currentUser.isAdmin) return c.json({ error: 'Admin privileges required' }, 403);
+    return c.body(null, 204);
+  });
 
   app.get('/system/configuration/:key', requireJellyfinAuth, (c) => {
     const key = (c.req.param('key') || '').toLowerCase();
