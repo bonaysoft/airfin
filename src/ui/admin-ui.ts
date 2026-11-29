@@ -189,7 +189,7 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
       render();
     }
 
-    async function api(path, opts = {}) {
+    async function airfinFetch(path, opts = {}) {
       const headers = Object.assign({ 'Content-Type': 'application/json' }, opts.headers || {});
       if (state.token) headers['Authorization'] = 'Bearer ' + state.token;
       const res = await fetch(path, Object.assign({}, opts, { headers }));
@@ -214,7 +214,7 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
 
     async function loadInitialData() {
       try {
-        state.status = await api('/api/setup/status');
+        state.status = await airfinFetch('/api/setup/status');
         if (state.mode === 'setup' && state.status.initialized && state.token && !params.get('step')) {
           if (state.status.libraryCount > 0) state.step = 4;
           else if (state.status.storageCount > 0) state.step = 4;
@@ -234,11 +234,11 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
       if (!state.token) return;
       try {
         const [settings, storages, libs, users, sync] = await Promise.all([
-          api('/api/admin/settings'),
-          api('/api/admin/storages'),
-          api('/api/admin/libraries'),
-          api('/api/admin/users'),
-          api('/api/admin/sync/status'),
+          airfinFetch('/api/admin/settings'),
+          airfinFetch('/api/admin/storages'),
+          airfinFetch('/api/admin/libraries'),
+          airfinFetch('/api/admin/users'),
+          airfinFetch('/api/admin/sync/status'),
         ]);
         state.settings = settings;
         state.storages = storages.storages || [];
@@ -292,7 +292,7 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
       const username = document.getElementById('setup-user').value.trim();
       const password = document.getElementById('setup-pass').value;
       try {
-        const res = await api('/api/setup/init', {
+        const res = await airfinFetch('/api/setup/init', {
           method: 'POST',
           body: JSON.stringify({ serverName, username, password }),
         });
@@ -300,7 +300,7 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
         state.username = res.user.username;
         localStorage.setItem(TOKEN_KEY, state.token);
         localStorage.setItem(USER_KEY, state.username);
-        state.status = await api('/api/setup/status');
+        state.status = await airfinFetch('/api/setup/status');
         await refreshAdminData();
         state.step = 2;
         setFlash('ok', '管理员账号创建成功，继续配置 TMDB 元数据刮削。');
@@ -312,7 +312,7 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
     async function handleTestTmdb(inputId) {
       const apiKey = document.getElementById(inputId).value.trim();
       try {
-        const res = await api('/api/admin/settings/test-tmdb', {
+        const res = await airfinFetch('/api/admin/settings/test-tmdb', {
           method: 'POST',
           body: JSON.stringify({ apiKey: apiKey || undefined }),
         });
@@ -329,7 +329,7 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
       try {
         const payload = { tmdbLanguage };
         if (tmdbApiKey) payload.tmdbApiKey = tmdbApiKey;
-        await api('/api/admin/settings', { method: 'PUT', body: JSON.stringify(payload) });
+        await airfinFetch('/api/admin/settings', { method: 'PUT', body: JSON.stringify(payload) });
         await refreshAdminData();
         if (nextStep) state.step = nextStep;
         setFlash('ok', 'TMDB 设置已保存');
@@ -344,11 +344,11 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
       const name = document.getElementById('sa-name').value.trim() || 'Google Drive';
       const serviceAccountJson = document.getElementById('sa-json').value.trim();
       try {
-        await api('/api/admin/storages', {
+        await airfinFetch('/api/admin/storages', {
           method: 'POST',
           body: JSON.stringify({ id, name, type: 'gdrive', serviceAccountJson }),
         });
-        const test = await api('/api/admin/storages/' + encodeURIComponent(id) + '/test', { method: 'POST' });
+        const test = await airfinFetch('/api/admin/storages/' + encodeURIComponent(id) + '/test', { method: 'POST' });
         await refreshAdminData();
         if (test.ok) {
           setFlash('ok', '网盘已保存并连接成功（' + (test.account || id) + '）');
@@ -362,7 +362,7 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
 
     async function handleTestStorage(id) {
       try {
-        const res = await api('/api/admin/storages/' + encodeURIComponent(id) + '/test', { method: 'POST' });
+        const res = await airfinFetch('/api/admin/storages/' + encodeURIComponent(id) + '/test', { method: 'POST' });
         setFlash(res.ok ? 'ok' : 'err', res.ok ? ('连接正常：' + (res.account || id)) : ('连接失败：' + res.error));
       } catch (err) {
         setFlash('err', err.message);
@@ -372,7 +372,7 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
     async function handleDeleteStorage(id) {
       if (!confirm('确认删除网盘配置 "' + id + '"？')) return;
       try {
-        await api('/api/admin/storages/' + encodeURIComponent(id), { method: 'DELETE' });
+        await airfinFetch('/api/admin/storages/' + encodeURIComponent(id), { method: 'DELETE' });
         await refreshAdminData();
         setFlash('ok', '已删除网盘配置 ' + id);
       } catch (err) {
@@ -397,7 +397,7 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
       state.folderPicker.loading = true;
       render();
       try {
-        const res = await api(
+        const res = await airfinFetch(
           '/api/admin/storages/' + encodeURIComponent(state.folderPicker.storageId) +
           '/folders?parentId=' + encodeURIComponent(parentId)
         );
@@ -439,7 +439,7 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
       const storageId = document.getElementById('lib-storage').value;
       const rootFolderId = document.getElementById('lib-root').value.trim() || 'root';
       try {
-        await api('/api/admin/libraries', {
+        await airfinFetch('/api/admin/libraries', {
           method: 'POST',
           body: JSON.stringify({ name, collectionType, storageId, rootFolderId }),
         });
@@ -455,7 +455,7 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
     async function handleDeleteLibrary(id, name) {
       if (!confirm('确认删除媒体库 "' + name + '"？')) return;
       try {
-        await api('/api/admin/libraries/' + encodeURIComponent(id), { method: 'DELETE' });
+        await airfinFetch('/api/admin/libraries/' + encodeURIComponent(id), { method: 'DELETE' });
         await refreshAdminData();
         setFlash('ok', '已删除媒体库 ' + name);
       } catch (err) {
@@ -466,7 +466,7 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
     async function handleTriggerSync(fullResync = false) {
       try {
         setFlash('ok', fullResync ? '正在全量扫描同步，请稍候...' : '正在增量同步，请稍候...');
-        const res = await api('/api/admin/sync', {
+        const res = await airfinFetch('/api/admin/sync', {
           method: 'POST',
           body: JSON.stringify({ fullResync }),
         });
@@ -482,7 +482,7 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
 
     async function handleFinishSetup() {
       try {
-        await api('/api/setup/complete', { method: 'POST' });
+        await airfinFetch('/api/setup/complete', { method: 'POST' });
         if (state.libraries.length > 0) {
           await handleTriggerSync(false);
         } else {
@@ -501,7 +501,7 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
       const checks = Array.from(document.querySelectorAll('input[name="new-user-libs"]:checked')).map((el) => el.value);
       const allowedLibraryIds = isAdmin || checks.length === 0 || checks.length === state.libraries.length ? null : checks;
       try {
-        await api('/api/admin/users', {
+        await airfinFetch('/api/admin/users', {
           method: 'POST',
           body: JSON.stringify({ username, password, isAdmin, allowedLibraryIds }),
         });
@@ -515,7 +515,7 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
     async function handleDeleteUser(id, username) {
       if (!confirm('确认删除用户 "' + username + '"？')) return;
       try {
-        await api('/api/admin/users/' + encodeURIComponent(id), { method: 'DELETE' });
+        await airfinFetch('/api/admin/users/' + encodeURIComponent(id), { method: 'DELETE' });
         await refreshAdminData();
         setFlash('ok', '已删除用户 ' + username);
       } catch (err) {
@@ -536,7 +536,7 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
       if (ws) payload.webhookSecret = ws;
       if (hs) payload.holyarrsWebhookSecret = hs;
       try {
-        await api('/api/admin/settings', { method: 'PUT', body: JSON.stringify(payload) });
+        await airfinFetch('/api/admin/settings', { method: 'PUT', body: JSON.stringify(payload) });
         await refreshAdminData();
         setFlash('ok', '系统设置已保存');
       } catch (err) {
