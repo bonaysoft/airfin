@@ -1,0 +1,23 @@
+name = "airfin"
+main = "src/index.ts"
+compatibility_date = "2025-05-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+SERVER_NAME = "Airfin"
+SERVER_ID = "airfin-server-0001"
+TMDB_LANGUAGE = "zh-CN"
+ENABLE_MOCK_STORAGE = "false"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "airfin-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "drizzle"
+
+[[kv_namespaces]]
+binding = "KV"
+id = "00000000000000000000000000000000"
+
+[triggers]
+crons = ["*/15 * * * *"]

@@ -1,5 +1,202 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<img src="assets/icon.svg" width="64" height="64" alt="Airfin">
 
-# airfin
+# Airfin
 
-Created in [T3 Code](https://t3.codes).
+运行在 **Cloudflare Workers + D1 + KV** 上的极轻量云原生媒体控制面（纯后端，无网页播放器）。
+
+对外兼容 **Jellyfin Server API** 核心子集，可直接接入 **Infuse、VidHub、SenPlayer、Swiftfin** 等客户端；数据面**仅返回 HTTP 302 重定向直连网盘**，不经 Worker 代理视频流，极低成本且无带宽瓶颈。
+
+## 架构概览
+
+```
+Infuse / VidHub / SenPlayer / Swiftfin
+                 │
+                 ▼  (Jellyfin Server API)
+┌─────────────────────────────────────────────────┐
+│           Airfin (Cloudflare Workers)           │
+│  ┌──────────────┐  ┌──────────┐  ┌───────────┐  │
+│  │ Jellyfin API │  │ Admin API│  │ Webhooks  │  │
+│  └──────┬───────┘  └────┬─────┘  └─────┬─────┘  │
+│         └───────────────┼──────────────┘        │
+│                         ▼                       │
+│         Sync Engine + Parser + TMDB Client      │
+│                         │                       │
+│         ┌───────────────┼───────────────┐       │
+│         ▼               ▼               ▼       │
+│   D1 (SQLite)       KV Cache     StorageProvider│
+│  users/items/      GDrive Token  GDrive / Mock  │
+│  files/playback    TMDB Cache                   │
+└─────────────────────────┬───────────────────────┘
+                          │
+       302 Redirect ──────┴─────▶ Google Drive 直连播放
+       302 Redirect ────────────▶ TMDB CDN 海报/背景图
+```
+
+### 核心特性
+
+- **纯 302 DirectPlay**：`/Videos/:itemId/stream` 直接 `302 Found` 跳转到网盘直链；图片直接 `302` 跳转到 TMDB CDN；外挂字幕（`.srt`/`.ass`/`.vtt`）实时读取返回。
+- **多网盘抽象层（`StorageProvider`）**：核心模型与存储解耦，内置 `GoogleDriveProvider`（Web Crypto 原生 RS256 Service Account JWT + OAuth2 `refresh_token`，Token 缓存在 KV 中）与 `MockStorageProvider`。
+- **Push + Pull 混合入库**：支持 Generic / HolyArrs（含 HMAC-SHA256 签名校验）/ Sonarr & Radarr Webhook、原生 Jellyfin `/Library/Refresh` 与 `/Library/Media/Updated`，并配合 Workers Cron 定时增量对账（删除文件自动下架）。
+- **多用户与库权限隔离**：PBKDF2 安全密码哈希、按用户配置可访问媒体库，每用户独立播放进度、`Resume`、`NextUp` 与 90% 自动标记已看。
+
+---
+
+## 快速开始（本地开发）
+
+### 1. 安装依赖
+
+```bash
+pnpm install
+```
+
+### 2. 配置本地环境变量
+
+复制 `.dev.vars.example` 为 `.dev.vars` 并按需修改：
+
+```bash
+cp .dev.vars.example .dev.vars
+```
+
+### 3. 初始化本地 D1 数据库迁移
+
+```bash
+pnpm db:migrate:local
+```
+
+### 4. 启动本地开发服务
+
+```bash
+pnpm dev
+```
+
+服务默认监听 `http://127.0.0.1:8787`，可通过 `curl http://127.0.0.1:8787/health` 验证。
+
+---
+
+## Google Drive 配置指南
+
+### 方式一：Google Service Account（推荐）
+
+1. 在 [Google Cloud Console](https://console.cloud.google.com/) 创建项目并启用 **Google Drive API**。
+2. 在 **IAM & Admin → Service Accounts** 创建服务账号，生成 JSON 密钥文件。
+3. 将目标 Google Drive 媒体目录（或 Shared Drive）**共享（只读权限 / Viewer）**给该 Service Account 的邮箱（`client_email`）。
+4. 在 `STORAGE_CONFIG` 中配置（注意 `privateKey` 中的换行符需转义为 `\\n`）：
+
+```json
+[
+  {
+    "id": "gdrive-main",
+    "type": "gdrive",
+    "serviceAccountEmail": "airfin@your-project.iam.gserviceaccount.com",
+    "privateKey": "-----BEGIN PRIVATE KEY-----\\n...\\n-----END PRIVATE KEY-----\\n"
+  }
+]
+```
+
+> Airfin 使用 Workers 原生 Web Crypto API 签发 RS256 JWT 换取只读 `access_token`，并缓存在 KV（TTL 约 50 分钟）。
+
+### 方式二：OAuth2 `refresh_token`
+
+```json
+[
+  {
+    "id": "gdrive-oauth",
+    "type": "gdrive",
+    "clientId": "your-client-id.apps.googleusercontent.com",
+    "clientSecret": "your-client-secret",
+    "refreshToken": "1//0g..."
+  }
+]
+```
+
+---
+
+## TMDB API Key 配置
+
+1. 前往 [TMDB API Settings](https://www.themoviedb.org/settings/api) 获取 **API Key (v3)** 或 **API Read Access Token (v4)**。
+2. 设置 `TMDB_API_KEY`（两者均自动识别）与 `TMDB_LANGUAGE`（默认 `zh-CN`，简介缺失时自动 fallback 到 `en-US`）。
+3. Airfin 只存储 TMDB 图片相对路径（不下载图片），客户端请求海报/背景图时直接 `302` 跳转到 `image.tmdb.org`。
+
+---
+
+## Cloudflare 部署
+
+```bash
+# 1. 创建 D1 数据库与 KV 命名空间，并将返回的 id 填入 wrangler.toml
+npx wrangler d1 create airfin-db
+npx wrangler kv namespace create KV
+
+# 2. 执行远程 D1 迁移
+pnpm db:migrate:remote
+
+# 3. 配置敏感 Secrets
+npx wrangler secret put ADMIN_TOKEN
+npx wrangler secret put TMDB_API_KEY
+npx wrangler secret put STORAGE_CONFIG
+# 可选 Webhook 密钥
+npx wrangler secret put WEBHOOK_SECRET
+npx wrangler secret put HOLYARRS_WEBHOOK_SECRET
+
+# 4. 部署 Worker（含每 15 分钟一次的 Cron 增量同步）
+pnpm deploy
+```
+
+---
+
+## Admin API 使用示例
+
+所有 `/api/admin/*` 接口均需携带 `Authorization: Bearer <ADMIN_TOKEN>`：
+
+```bash
+# 创建电影与剧集媒体库（rootFolderId 为 Google Drive 目录 ID 或 Mock 根路径）
+curl -X POST http://127.0.0.1:8787/api/admin/libraries \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"电影","collectionType":"movies","storageId":"gdrive-main","rootFolderId":"1AbCdEf..."}'
+
+# 创建管理员与普通家人账号（allowedLibraryIds 为 null 表示全部库）
+curl -X POST http://127.0.0.1:8787/api/admin/users \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"username":"alice","password":"strong-password","isAdmin":false,"allowedLibraryIds":["<movies-lib-id>"]}'
+
+# 手动触发同步 & 查看同步状态
+curl -X POST http://127.0.0.1:8787/api/admin/sync -H "Authorization: Bearer $ADMIN_TOKEN"
+curl http://127.0.0.1:8787/api/admin/sync/status -H "Authorization: Bearer $ADMIN_TOKEN"
+
+# 手动修正条目 TMDB ID 并重新刮削
+curl -X PATCH http://127.0.0.1:8787/api/admin/items/<itemId>/tmdb \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"tmdbId":27205}'
+```
+
+---
+
+## Webhook 与上游通知集成
+
+| 端点 | 用途 | 鉴权方式 |
+| --- | --- | --- |
+| `POST /api/webhooks/generic` | 标准事件（`media.upsert` / `media.delete` / `storage.sync`） | `X-Webhook-Secret` 或 `Authorization: Bearer` |
+| `POST /api/webhooks/holyarrs` | HolyArrs 导入/完成/删除事件适配器 | `X-HolyArrs-Signature: sha256=<hmac>`（可选） |
+| `POST /api/webhooks/arr` | Sonarr / Radarr Webhook 适配器 | `X-Api-Key` 或 `Authorization: Bearer` |
+| `POST /Library/Refresh` | 原生 Jellyfin 刷新接口 | Jellyfin Token / `?api_key=<ADMIN_TOKEN>` |
+| `POST /Library/Media/Updated` | 原生 Jellyfin 媒体变更通知 | Jellyfin Token / `?api_key=<ADMIN_TOKEN>` |
+
+---
+
+## 客户端连接（Infuse / VidHub / SenPlayer / Swiftfin）
+
+1. 在客户端选择添加 **Jellyfin** 服务器。
+2. 填入部署好的 Airfin Worker 地址（如 `https://airfin.your-domain.workers.dev`）。
+3. 使用通过 Admin API 创建的用户名和密码登录。
+4. 播放时客户端将自动使用 DirectPlay 并跟随 `302` 直连网盘播放。
+
+---
+
+## 测试与类型检查
+
+```bash
+pnpm typecheck
+pnpm test
+```

@@ -1,0 +1,1257 @@
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { Hono, type Context } from 'hono';
+import {
+  libraries,
+  mediaFiles,
+  mediaItems,
+  mediaSubtitles,
+  userPlayback,
+  userSessions,
+  users,
+  type AppDatabase,
+  type MediaFileRow,
+  type MediaItemRow,
+  type MediaSubtitleRow,
+  type UserPlaybackRow,
+  type UserRow,
+} from '../db';
+import {
+  canAccessLibrary,
+  extractJellyfinAuth,
+  getAllowedLibraryIds,
+  requireJellyfinAuth,
+  requireJellyfinOrAdminAuth,
+  resolveTargetUserId,
+} from '../jellyfin/auth';
+import {
+  formatBaseItemDto,
+  formatLibraryViewDto,
+  formatMediaSourceInfo,
+  formatUserDto,
+} from '../jellyfin/dto';
+import { buildTmdbImageUrl } from '../media/tmdb';
+import type { AppContext } from '../types/context';
+import { generateId, generateToken, verifyPassword } from '../utils/crypto';
+
+const AUTO_PLAYED_THRESHOLD = 0.9;
+
+function getServerInfo(env: AppContext['Bindings']) {
+  return {
+    ServerName: env.SERVER_NAME || 'Airfin',
+    Version: '10.10.0',
+    ProductName: 'Airfin',
+    Id: env.SERVER_ID || 'airfin-server-0001',
+    StartupWizardCompleted: true,
+    OperatingSystem: 'Cloudflare Workers',
+    OperatingSystemDisplayName: 'Cloudflare Workers',
+    SupportsLibraryMonitor: false,
+    WebSocketPortNumber: 443,
+    CanSelfRestart: false,
+    CanLaunchWebBrowser: false,
+    HasPendingRestart: false,
+    IsShuttingDown: false,
+    HasUpdateAvailable: false,
+  };
+}
+
+function getSubtitleContentType(format: string): string {
+  switch (format.toLowerCase()) {
+    case 'vtt':
+      return 'text/vtt; charset=utf-8';
+    case 'ass':
+    case 'ssa':
+      return 'text/x-ssa; charset=utf-8';
+    case 'srt':
+      return 'application/x-subrip; charset=utf-8';
+    default:
+      return 'text/plain; charset=utf-8';
+  }
+}
+
+async function loadPlaybackMap(
+  db: AppDatabase,
+  userId: string,
+  itemIds: string[],
+): Promise<Map<string, UserPlaybackRow>> {
+  const map = new Map<string, UserPlaybackRow>();
+  if (itemIds.length === 0) return map;
+  const rows = await db
+    .select()
+    .from(userPlayback)
+    .where(and(eq(userPlayback.userId, userId), inArray(userPlayback.itemId, itemIds)));
+  for (const r of rows) {
+    map.set(r.itemId, r);
+  }
+  return map;
+}
+
+async function loadFilesAndSubtitles(
+  db: AppDatabase,
+  itemIds: string[],
+): Promise<{
+  filesByItem: Map<string, MediaFileRow[]>;
+  subsByFile: Map<string, MediaSubtitleRow[]>;
+}> {
+  const filesByItem = new Map<string, MediaFileRow[]>();
+  const subsByFile = new Map<string, MediaSubtitleRow[]>();
+  if (itemIds.length === 0) return { filesByItem, subsByFile };
+
+  const files = await db
+    .select()
+    .from(mediaFiles)
+    .where(inArray(mediaFiles.mediaItemId, itemIds));
+
+  const fileIds: string[] = [];
+  for (const f of files) {
+    fileIds.push(f.id);
+    const list = filesByItem.get(f.mediaItemId) ?? [];
+    list.push(f);
+    filesByItem.set(f.mediaItemId, list);
+  }
+
+  if (fileIds.length > 0) {
+    const subs = await db
+      .select()
+      .from(mediaSubtitles)
+      .where(inArray(mediaSubtitles.mediaFileId, fileIds))
+      .orderBy(asc(mediaSubtitles.fileName));
+    for (const s of subs) {
+      if (!s.mediaFileId) continue;
+      const list = subsByFile.get(s.mediaFileId) ?? [];
+      list.push(s);
+      subsByFile.set(s.mediaFileId, list);
+    }
+  }
+
+  return { filesByItem, subsByFile };
+}
+
+async function getPermittedLibraryIds(db: AppDatabase, user: UserRow): Promise<string[]> {
+  const allLibs = await db.select().from(libraries);
+  const allowed = getAllowedLibraryIds(user);
+  if (allowed === null) return allLibs.map((l) => l.id);
+  return allLibs.filter((l) => allowed.includes(l.id)).map((l) => l.id);
+}
+
+export function createJellyfinRoutes(): Hono<AppContext> {
+  const app = new Hono<AppContext>();
+
+  // =========================================================
+  // System & Public Endpoints
+  // =========================================================
+
+  app.get('/System/Info/Public', (c) => {
+    const info = getServerInfo(c.env);
+    return c.json({
+      LocalAddress: new URL(c.req.url).origin,
+      ServerName: info.ServerName,
+      Version: info.Version,
+      ProductName: info.ProductName,
+      OperatingSystem: info.OperatingSystem,
+      Id: info.Id,
+      StartupWizardCompleted: true,
+    });
+  });
+
+  app.get('/System/Ping', (c) => c.text('Airfin'));
+  app.post('/System/Ping', (c) => c.text('Airfin'));
+
+  app.get('/System/Info', requireJellyfinAuth, (c) => {
+    return c.json(getServerInfo(c.env));
+  });
+
+  // =========================================================
+  // Authentication & Users
+  // =========================================================
+
+  app.post('/Users/AuthenticateByName', async (c) => {
+    const body = (await c.req.json()) as {
+      Username?: string;
+      username?: string;
+      Pw?: string;
+      pw?: string;
+      Password?: string;
+    };
+    const username = (body.Username ?? body.username ?? '').trim();
+    const password = body.Pw ?? body.pw ?? body.Password ?? '';
+
+    if (!username || !password) {
+      return c.json({ error: 'Username and password are required' }, 400);
+    }
+
+    const db = c.get('db');
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(eq(users.username, username))
+      .limit(1);
+
+    if (!user || !(await verifyPassword(password, user.passwordHash, user.passwordSalt))) {
+      return c.json({ error: 'Invalid username or password' }, 401);
+    }
+
+    const { clientInfo } = extractJellyfinAuth(c);
+    const token = generateToken();
+    const now = new Date().toISOString();
+
+    await db.insert(userSessions).values({
+      token,
+      userId: user.id,
+      client: clientInfo.client ?? 'Unknown',
+      deviceName: clientInfo.device ?? 'Unknown',
+      deviceId: clientInfo.deviceId ?? generateId(),
+      appVersion: clientInfo.version ?? '1.0.0',
+      createdAt: now,
+      lastActiveAt: now,
+    });
+
+    const serverId = c.env.SERVER_ID || 'airfin-server-0001';
+    return c.json({
+      User: formatUserDto(user, serverId),
+      SessionInfo: {
+        Id: token.slice(0, 16),
+        UserId: user.id,
+        UserName: user.username,
+        Client: clientInfo.client ?? 'Unknown',
+        DeviceName: clientInfo.device ?? 'Unknown',
+        DeviceId: clientInfo.deviceId ?? 'unknown',
+        ApplicationVersion: clientInfo.version ?? '1.0.0',
+        IsActive: true,
+        SupportsRemoteControl: false,
+      },
+      AccessToken: token,
+      ServerId: serverId,
+    });
+  });
+
+  app.get('/Users/Me', requireJellyfinAuth, (c) => {
+    const user = c.get('currentUser')!;
+    return c.json(formatUserDto(user, c.env.SERVER_ID || 'airfin-server-0001'));
+  });
+
+  app.get('/Users/:userId', requireJellyfinAuth, async (c) => {
+    const currentUser = c.get('currentUser')!;
+    const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
+    if (!targetId) return c.json({ error: 'Forbidden' }, 403);
+
+    const db = c.get('db');
+    const [user] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
+    if (!user) return c.json({ error: 'User not found' }, 404);
+
+    return c.json(formatUserDto(user, c.env.SERVER_ID || 'airfin-server-0001'));
+  });
+
+  // =========================================================
+  // Native Jellyfin Library Refresh Endpoints
+  // =========================================================
+
+  app.post('/Library/Refresh', requireJellyfinOrAdminAuth, async (c) => {
+    const engine = c.get('syncEngine');
+    const results = await engine.syncStorages();
+    return c.json({ ok: true, results });
+  });
+
+  app.post('/Library/Media/Updated', requireJellyfinOrAdminAuth, async (c) => {
+    const engine = c.get('syncEngine');
+    const body = (await c.req.json().catch(() => ({}))) as {
+      Updates?: Array<{ Path?: string; UpdateType?: string }>;
+    };
+
+    const storageIds = c.get('storageRegistry').listIds();
+    const defaultStorageId = storageIds[0];
+
+    if (body.Updates && body.Updates.length > 0 && defaultStorageId) {
+      const outcomes = [];
+      for (const upd of body.Updates) {
+        if (!upd.Path) continue;
+        const type = (upd.UpdateType ?? '').toLowerCase();
+        if (type === 'deleted' || type === 'delete') {
+          outcomes.push(
+            await engine.handleEvent({
+              type: 'media.delete',
+              storageId: defaultStorageId,
+              path: upd.Path,
+            }),
+          );
+        } else {
+          outcomes.push(
+            await engine.handleEvent({
+              type: 'media.upsert',
+              storageId: defaultStorageId,
+              path: upd.Path,
+            }),
+          );
+        }
+      }
+      return c.json({ ok: true, outcomes });
+    }
+
+    const results = await engine.syncStorages();
+    return c.json({ ok: true, results });
+  });
+
+  // =========================================================
+  // Libraries & Browsing
+  // =========================================================
+
+  app.get('/Users/:userId/Views', requireJellyfinAuth, async (c) => {
+    const currentUser = c.get('currentUser')!;
+    const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
+    if (!targetId) return c.json({ error: 'Forbidden' }, 403);
+
+    const db = c.get('db');
+    const [targetUser] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
+    if (!targetUser) return c.json({ error: 'User not found' }, 404);
+
+    const allLibs = await db.select().from(libraries).orderBy(asc(libraries.name));
+    const allowed = getAllowedLibraryIds(targetUser);
+    const visibleLibs =
+      allowed === null ? allLibs : allLibs.filter((lib) => allowed.includes(lib.id));
+
+    const serverId = c.env.SERVER_ID || 'airfin-server-0001';
+    const items = visibleLibs.map((lib) => formatLibraryViewDto(lib, serverId));
+    return c.json({
+      Items: items,
+      TotalRecordCount: items.length,
+      StartIndex: 0,
+    });
+  });
+
+  // Must be registered BEFORE /Users/:userId/Items/:itemId
+  app.get('/Users/:userId/Items/Latest', requireJellyfinAuth, async (c) => {
+    const currentUser = c.get('currentUser')!;
+    const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
+    if (!targetId) return c.json({ error: 'Forbidden' }, 403);
+
+    const db = c.get('db');
+    const [targetUser] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
+    if (!targetUser) return c.json({ error: 'User not found' }, 404);
+
+    const permittedLibs = await getPermittedLibraryIds(db, targetUser);
+    if (permittedLibs.length === 0) return c.json([]);
+
+    const parentId = c.req.query('ParentId') || c.req.query('parentId');
+    const limit = Math.min(100, Math.max(1, Number(c.req.query('Limit') || c.req.query('limit') || 20)));
+    const includeTypesParam = c.req.query('IncludeItemTypes') || c.req.query('includeItemTypes');
+
+    const targetLibs = parentId
+      ? permittedLibs.includes(parentId)
+        ? [parentId]
+        : []
+      : permittedLibs;
+    if (targetLibs.length === 0) return c.json([]);
+
+    const types = includeTypesParam
+      ? includeTypesParam.split(',').map((t) => t.trim())
+      : ['Movie', 'Series'];
+
+    const rows = await db
+      .select()
+      .from(mediaItems)
+      .where(and(inArray(mediaItems.libraryId, targetLibs), inArray(mediaItems.type, types)))
+      .orderBy(desc(mediaItems.dateAdded))
+      .limit(limit);
+
+    const playbackMap = await loadPlaybackMap(
+      db,
+      targetId,
+      rows.map((r) => r.id),
+    );
+    const serverId = c.env.SERVER_ID || 'airfin-server-0001';
+    const token = c.get('authToken');
+
+    return c.json(
+      rows.map((item) =>
+        formatBaseItemDto({
+          item,
+          serverId,
+          playback: playbackMap.get(item.id),
+          token,
+        }),
+      ),
+    );
+  });
+
+  // Must be registered BEFORE /Users/:userId/Items/:itemId
+  app.get('/Users/:userId/Items/Resume', requireJellyfinAuth, async (c) => {
+    const currentUser = c.get('currentUser')!;
+    const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
+    if (!targetId) return c.json({ error: 'Forbidden' }, 403);
+
+    const db = c.get('db');
+    const [targetUser] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
+    if (!targetUser) return c.json({ error: 'User not found' }, 404);
+
+    const permittedLibs = await getPermittedLibraryIds(db, targetUser);
+    if (permittedLibs.length === 0) {
+      return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
+    }
+
+    const startIndex = Math.max(0, Number(c.req.query('StartIndex') || c.req.query('startIndex') || 0));
+    const limit = Math.min(100, Math.max(1, Number(c.req.query('Limit') || c.req.query('limit') || 20)));
+    const parentId = c.req.query('ParentId') || c.req.query('parentId');
+
+    const playRows = await db
+      .select({
+        playback: userPlayback,
+        item: mediaItems,
+      })
+      .from(userPlayback)
+      .innerJoin(mediaItems, eq(userPlayback.itemId, mediaItems.id))
+      .where(
+        and(
+          eq(userPlayback.userId, targetId),
+          eq(userPlayback.isPlayed, false),
+          inArray(mediaItems.libraryId, permittedLibs),
+        ),
+      )
+      .orderBy(desc(userPlayback.lastPlayedAt));
+
+    const filtered = playRows.filter(
+      (r) => r.playback.positionTicks > 0 && (!parentId || r.item.libraryId === parentId),
+    );
+
+    const paged = filtered.slice(startIndex, startIndex + limit);
+    const seriesIds = Array.from(
+      new Set(paged.map((p) => p.item.seriesId).filter((id): id is string => Boolean(id))),
+    );
+    const seriesMap = new Map<string, string>();
+    if (seriesIds.length > 0) {
+      const seriesRows = await db
+        .select()
+        .from(mediaItems)
+        .where(inArray(mediaItems.id, seriesIds));
+      for (const s of seriesRows) seriesMap.set(s.id, s.title);
+    }
+
+    const serverId = c.env.SERVER_ID || 'airfin-server-0001';
+    const token = c.get('authToken');
+
+    return c.json({
+      Items: paged.map(({ item, playback }) =>
+        formatBaseItemDto({
+          item,
+          serverId,
+          playback,
+          seriesName: item.seriesId ? seriesMap.get(item.seriesId) : undefined,
+          token,
+        }),
+      ),
+      TotalRecordCount: filtered.length,
+      StartIndex: startIndex,
+    });
+  });
+
+  app.get('/Users/:userId/Items', requireJellyfinAuth, async (c) => {
+    const currentUser = c.get('currentUser')!;
+    const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
+    if (!targetId) return c.json({ error: 'Forbidden' }, 403);
+
+    const db = c.get('db');
+    const [targetUser] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
+    if (!targetUser) return c.json({ error: 'User not found' }, 404);
+
+    const permittedLibs = await getPermittedLibraryIds(db, targetUser);
+    if (permittedLibs.length === 0) {
+      return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
+    }
+
+    const parentId = c.req.query('ParentId') || c.req.query('parentId');
+    const recursive =
+      (c.req.query('Recursive') || c.req.query('recursive') || '').toLowerCase() === 'true';
+    const includeItemTypes = (
+      c.req.query('IncludeItemTypes') ||
+      c.req.query('includeItemTypes') ||
+      ''
+    )
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const excludeItemTypes = (
+      c.req.query('ExcludeItemTypes') ||
+      c.req.query('excludeItemTypes') ||
+      ''
+    )
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const searchTerm = (c.req.query('SearchTerm') || c.req.query('searchTerm') || '').trim().toLowerCase();
+    const filters = (c.req.query('Filters') || c.req.query('filters') || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const idsParam = (c.req.query('Ids') || c.req.query('ids') || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const sortBy = (c.req.query('SortBy') || c.req.query('sortBy') || 'SortName').toLowerCase();
+    const sortOrder = (c.req.query('SortOrder') || c.req.query('sortOrder') || 'Ascending').toLowerCase();
+    const startIndex = Math.max(0, Number(c.req.query('StartIndex') || c.req.query('startIndex') || 0));
+    const limit = Math.min(200, Math.max(1, Number(c.req.query('Limit') || c.req.query('limit') || 50)));
+
+    let rows = await db
+      .select()
+      .from(mediaItems)
+      .where(inArray(mediaItems.libraryId, permittedLibs));
+
+    if (idsParam.length > 0) {
+      const idSet = new Set(idsParam);
+      rows = rows.filter((r) => idSet.has(r.id));
+    }
+
+    if (parentId) {
+      if (recursive) {
+        rows = rows.filter(
+          (r) => r.libraryId === parentId || r.parentId === parentId || r.seriesId === parentId || r.seasonId === parentId,
+        );
+      } else {
+        rows = rows.filter((r) => r.parentId === parentId);
+      }
+    } else if (!recursive && includeItemTypes.length === 0 && !searchTerm && idsParam.length === 0) {
+      // Top-level default: Movie & Series
+      rows = rows.filter((r) => r.type === 'Movie' || r.type === 'Series');
+    }
+
+    if (includeItemTypes.length > 0) {
+      const set = new Set(includeItemTypes.map((t) => t.toLowerCase()));
+      rows = rows.filter((r) => set.has(r.type.toLowerCase()));
+    }
+
+    if (excludeItemTypes.length > 0) {
+      const set = new Set(excludeItemTypes.map((t) => t.toLowerCase()));
+      rows = rows.filter((r) => !set.has(r.type.toLowerCase()));
+    }
+
+    if (searchTerm) {
+      rows = rows.filter(
+        (r) =>
+          r.title.toLowerCase().includes(searchTerm) ||
+          (r.originalTitle?.toLowerCase().includes(searchTerm) ?? false),
+      );
+    }
+
+    const playbackMap = await loadPlaybackMap(
+      db,
+      targetId,
+      rows.map((r) => r.id),
+    );
+
+    if (filters.length > 0) {
+      rows = rows.filter((r) => {
+        const pb = playbackMap.get(r.id);
+        for (const f of filters) {
+          if (f === 'isplayed' && !pb?.isPlayed) return false;
+          if (f === 'isunplayed' && pb?.isPlayed) return false;
+          if (f === 'isresumable' && (!pb || pb.positionTicks <= 0 || pb.isPlayed)) return false;
+        }
+        return true;
+      });
+    }
+
+    // Sorting
+    const dir = sortOrder === 'descending' ? -1 : 1;
+    rows.sort((a, b) => {
+      let cmp = 0;
+      if (sortBy.includes('datecreated') || sortBy.includes('dateadded')) {
+        cmp = a.dateAdded.localeCompare(b.dateAdded);
+      } else if (sortBy.includes('premieredate') || sortBy.includes('productionyear')) {
+        cmp = (a.year ?? 0) - (b.year ?? 0);
+      } else if (sortBy.includes('communityrating')) {
+        cmp = (a.communityRating ?? 0) - (b.communityRating ?? 0);
+      } else if (sortBy.includes('indexnumber')) {
+        cmp = (a.seasonNumber ?? 0) - (b.seasonNumber ?? 0) || (a.episodeNumber ?? 0) - (b.episodeNumber ?? 0);
+      } else {
+        cmp = a.sortTitle.localeCompare(b.sortTitle);
+      }
+      return cmp * dir;
+    });
+
+    const total = rows.length;
+    const paged = rows.slice(startIndex, startIndex + limit);
+    const serverId = c.env.SERVER_ID || 'airfin-server-0001';
+    const token = c.get('authToken');
+
+    return c.json({
+      Items: paged.map((item) =>
+        formatBaseItemDto({
+          item,
+          serverId,
+          playback: playbackMap.get(item.id),
+          token,
+        }),
+      ),
+      TotalRecordCount: total,
+      StartIndex: startIndex,
+    });
+  });
+
+  app.get('/Users/:userId/Items/:itemId', requireJellyfinAuth, async (c) => {
+    const currentUser = c.get('currentUser')!;
+    const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
+    if (!targetId) return c.json({ error: 'Forbidden' }, 403);
+
+    const db = c.get('db');
+    const [targetUser] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
+    if (!targetUser) return c.json({ error: 'User not found' }, 404);
+
+    const itemId = c.req.param('itemId');
+
+    // Check if itemId is a library (CollectionFolder)
+    const [lib] = await db.select().from(libraries).where(eq(libraries.id, itemId)).limit(1);
+    if (lib) {
+      if (!canAccessLibrary(targetUser, lib.id)) return c.json({ error: 'Forbidden' }, 403);
+      return c.json(formatLibraryViewDto(lib, c.env.SERVER_ID || 'airfin-server-0001'));
+    }
+
+    const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+    if (!item) return c.json({ error: 'Item not found' }, 404);
+    if (!canAccessLibrary(targetUser, item.libraryId)) return c.json({ error: 'Forbidden' }, 403);
+
+    const playbackMap = await loadPlaybackMap(db, targetId, [item.id]);
+    const { filesByItem, subsByFile } = await loadFilesAndSubtitles(db, [item.id]);
+
+    let seriesName: string | undefined;
+    let seasonName: string | undefined;
+    if (item.seriesId) {
+      const [s] = await db.select().from(mediaItems).where(eq(mediaItems.id, item.seriesId)).limit(1);
+      seriesName = s?.title;
+    }
+    if (item.seasonId) {
+      const [se] = await db.select().from(mediaItems).where(eq(mediaItems.id, item.seasonId)).limit(1);
+      seasonName = se?.title;
+    }
+
+    return c.json(
+      formatBaseItemDto({
+        item,
+        serverId: c.env.SERVER_ID || 'airfin-server-0001',
+        playback: playbackMap.get(item.id),
+        files: filesByItem.get(item.id),
+        subtitlesByFileId: subsByFile,
+        seriesName,
+        seasonName,
+        token: c.get('authToken'),
+      }),
+    );
+  });
+
+  // =========================================================
+  // Shows: NextUp, Seasons, Episodes
+  // =========================================================
+
+  app.get('/Shows/NextUp', requireJellyfinAuth, async (c) => {
+    const currentUser = c.get('currentUser')!;
+    const reqUserId = c.req.query('UserId') || c.req.query('userId');
+    const targetId = resolveTargetUserId(currentUser, reqUserId);
+    if (!targetId) return c.json({ error: 'Forbidden' }, 403);
+
+    const db = c.get('db');
+    const [targetUser] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
+    if (!targetUser) return c.json({ error: 'User not found' }, 404);
+
+    const permittedLibs = await getPermittedLibraryIds(db, targetUser);
+    if (permittedLibs.length === 0) {
+      return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
+    }
+
+    const seriesIdFilter = c.req.query('SeriesId') || c.req.query('seriesId');
+    const limit = Math.min(100, Math.max(1, Number(c.req.query('Limit') || c.req.query('limit') || 20)));
+
+    const allEpisodes = await db
+      .select()
+      .from(mediaItems)
+      .where(
+        and(
+          eq(mediaItems.type, 'Episode'),
+          inArray(mediaItems.libraryId, permittedLibs),
+          ...(seriesIdFilter ? [eq(mediaItems.seriesId, seriesIdFilter)] : []),
+        ),
+      );
+
+    if (allEpisodes.length === 0) {
+      return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
+    }
+
+    const playbackMap = await loadPlaybackMap(
+      db,
+      targetId,
+      allEpisodes.map((e) => e.id),
+    );
+
+    // Group episodes by seriesId
+    const bySeries = new Map<string, MediaItemRow[]>();
+    for (const ep of allEpisodes) {
+      if (!ep.seriesId) continue;
+      const list = bySeries.get(ep.seriesId) ?? [];
+      list.push(ep);
+      bySeries.set(ep.seriesId, list);
+    }
+
+    const candidates: Array<{ episode: MediaItemRow; lastPlayedAt: string }> = [];
+
+    for (const [, eps] of bySeries.entries()) {
+      eps.sort(
+        (a, b) =>
+          (a.seasonNumber ?? 0) - (b.seasonNumber ?? 0) ||
+          (a.episodeNumber ?? 0) - (b.episodeNumber ?? 0),
+      );
+
+      let latestPlayedIdx = -1;
+      let latestPlayedAt = '';
+      for (let i = 0; i < eps.length; i++) {
+        const pb = playbackMap.get(eps[i]!.id);
+        if (pb?.isPlayed) {
+          latestPlayedIdx = i;
+          if (pb.lastPlayedAt && pb.lastPlayedAt > latestPlayedAt) {
+            latestPlayedAt = pb.lastPlayedAt;
+          }
+        }
+      }
+
+      // If seriesIdFilter is explicit and nothing played yet, return first episode
+      if (latestPlayedIdx === -1) {
+        if (seriesIdFilter && eps[0]) {
+          candidates.push({ episode: eps[0], lastPlayedAt: eps[0].dateAdded });
+        }
+        continue;
+      }
+
+      // Find next unplayed episode after latestPlayedIdx
+      for (let i = latestPlayedIdx + 1; i < eps.length; i++) {
+        const ep = eps[i]!;
+        const pb = playbackMap.get(ep.id);
+        if (!pb?.isPlayed) {
+          candidates.push({ episode: ep, lastPlayedAt: latestPlayedAt });
+          break;
+        }
+      }
+    }
+
+    candidates.sort((a, b) => b.lastPlayedAt.localeCompare(a.lastPlayedAt));
+    const paged = candidates.slice(0, limit);
+
+    const seriesIds = Array.from(
+      new Set(paged.map((p) => p.episode.seriesId).filter((id): id is string => Boolean(id))),
+    );
+    const seriesMap = new Map<string, string>();
+    if (seriesIds.length > 0) {
+      const seriesRows = await db
+        .select()
+        .from(mediaItems)
+        .where(inArray(mediaItems.id, seriesIds));
+      for (const s of seriesRows) seriesMap.set(s.id, s.title);
+    }
+
+    const serverId = c.env.SERVER_ID || 'airfin-server-0001';
+    const token = c.get('authToken');
+
+    return c.json({
+      Items: paged.map(({ episode }) =>
+        formatBaseItemDto({
+          item: episode,
+          serverId,
+          playback: playbackMap.get(episode.id),
+          seriesName: episode.seriesId ? seriesMap.get(episode.seriesId) : undefined,
+          token,
+        }),
+      ),
+      TotalRecordCount: candidates.length,
+      StartIndex: 0,
+    });
+  });
+
+  app.get('/Shows/:seriesId/Seasons', requireJellyfinAuth, async (c) => {
+    const currentUser = c.get('currentUser')!;
+    const reqUserId = c.req.query('UserId') || c.req.query('userId');
+    const targetId = resolveTargetUserId(currentUser, reqUserId);
+    if (!targetId) return c.json({ error: 'Forbidden' }, 403);
+
+    const db = c.get('db');
+    const seriesId = c.req.param('seriesId');
+    const [series] = await db.select().from(mediaItems).where(eq(mediaItems.id, seriesId)).limit(1);
+    if (!series) return c.json({ error: 'Series not found' }, 404);
+    if (!canAccessLibrary(currentUser, series.libraryId)) return c.json({ error: 'Forbidden' }, 403);
+
+    const seasons = await db
+      .select()
+      .from(mediaItems)
+      .where(and(eq(mediaItems.seriesId, seriesId), eq(mediaItems.type, 'Season')))
+      .orderBy(asc(mediaItems.seasonNumber));
+
+    const allEps = await db
+      .select()
+      .from(mediaItems)
+      .where(and(eq(mediaItems.seriesId, seriesId), eq(mediaItems.type, 'Episode')));
+    const epPlaybacks = await loadPlaybackMap(
+      db,
+      targetId,
+      allEps.map((e) => e.id),
+    );
+
+    const serverId = c.env.SERVER_ID || 'airfin-server-0001';
+    const token = c.get('authToken');
+
+    const items = seasons.map((season) => {
+      const seasonEps = allEps.filter((e) => e.seasonId === season.id);
+      const unplayedCount = seasonEps.filter((e) => !epPlaybacks.get(e.id)?.isPlayed).length;
+      return formatBaseItemDto({
+        item: season,
+        serverId,
+        seriesName: series.title,
+        unplayedItemCount: unplayedCount,
+        token,
+      });
+    });
+
+    return c.json({
+      Items: items,
+      TotalRecordCount: items.length,
+      StartIndex: 0,
+    });
+  });
+
+  app.get('/Shows/:seriesId/Episodes', requireJellyfinAuth, async (c) => {
+    const currentUser = c.get('currentUser')!;
+    const reqUserId = c.req.query('UserId') || c.req.query('userId');
+    const targetId = resolveTargetUserId(currentUser, reqUserId);
+    if (!targetId) return c.json({ error: 'Forbidden' }, 403);
+
+    const db = c.get('db');
+    const seriesId = c.req.param('seriesId');
+    const [series] = await db.select().from(mediaItems).where(eq(mediaItems.id, seriesId)).limit(1);
+    if (!series) return c.json({ error: 'Series not found' }, 404);
+    if (!canAccessLibrary(currentUser, series.libraryId)) return c.json({ error: 'Forbidden' }, 403);
+
+    const seasonId = c.req.query('SeasonId') || c.req.query('seasonId');
+    const seasonNumParam = c.req.query('Season') || c.req.query('season');
+    const startIndex = Math.max(0, Number(c.req.query('StartIndex') || c.req.query('startIndex') || 0));
+    const limit = Math.min(200, Math.max(1, Number(c.req.query('Limit') || c.req.query('limit') || 100)));
+
+    let episodes = await db
+      .select()
+      .from(mediaItems)
+      .where(and(eq(mediaItems.seriesId, seriesId), eq(mediaItems.type, 'Episode')))
+      .orderBy(asc(mediaItems.seasonNumber), asc(mediaItems.episodeNumber));
+
+    if (seasonId) {
+      episodes = episodes.filter((e) => e.seasonId === seasonId);
+    }
+    if (seasonNumParam !== undefined && seasonNumParam !== '') {
+      const sNum = Number(seasonNumParam);
+      if (Number.isFinite(sNum)) {
+        episodes = episodes.filter((e) => e.seasonNumber === sNum);
+      }
+    }
+
+    const total = episodes.length;
+    const paged = episodes.slice(startIndex, startIndex + limit);
+    const playbackMap = await loadPlaybackMap(
+      db,
+      targetId,
+      paged.map((e) => e.id),
+    );
+    const { filesByItem, subsByFile } = await loadFilesAndSubtitles(
+      db,
+      paged.map((e) => e.id),
+    );
+
+    const serverId = c.env.SERVER_ID || 'airfin-server-0001';
+    const token = c.get('authToken');
+
+    return c.json({
+      Items: paged.map((ep) =>
+        formatBaseItemDto({
+          item: ep,
+          serverId,
+          playback: playbackMap.get(ep.id),
+          files: filesByItem.get(ep.id),
+          subtitlesByFileId: subsByFile,
+          seriesName: series.title,
+          token,
+        }),
+      ),
+      TotalRecordCount: total,
+      StartIndex: startIndex,
+    });
+  });
+
+  // =========================================================
+  // Images (302 Redirect to TMDB CDN)
+  // =========================================================
+
+  const handleImageRedirect = async (c: Context<AppContext>) => {
+    const itemId = c.req.param('itemId');
+    if (!itemId) return c.json({ error: 'Item not found' }, 404);
+    const imageType = (c.req.param('imageType') || 'Primary').toLowerCase();
+    const maxWidth = Number(c.req.query('maxWidth') || c.req.query('width') || 0);
+
+    const db = c.get('db');
+    const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+    if (!item) return c.json({ error: 'Item not found' }, 404);
+
+    let imagePath: string | null = null;
+    if (imageType === 'backdrop') {
+      imagePath = item.backdropPath;
+    } else if (imageType === 'thumb') {
+      imagePath = item.stillPath ?? item.backdropPath ?? item.posterPath;
+    } else {
+      imagePath = item.type === 'Episode' ? (item.stillPath ?? item.posterPath) : item.posterPath;
+    }
+
+    if (!imagePath) {
+      return c.json({ error: 'Image not available' }, 404);
+    }
+
+    let size: 'w342' | 'w500' | 'w780' | 'w1280' | 'original' =
+      imageType === 'backdrop' ? 'w1280' : 'w780';
+    if (maxWidth > 0 && maxWidth <= 342) size = 'w342';
+    else if (maxWidth > 342 && maxWidth <= 500) size = 'w500';
+    else if (maxWidth > 500 && maxWidth <= 780) size = 'w780';
+    else if (maxWidth > 780 && maxWidth <= 1280) size = 'w1280';
+
+    const targetUrl = buildTmdbImageUrl(imagePath, size);
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: targetUrl,
+        'Cache-Control': 'public, max-age=86400',
+      },
+    });
+  };
+
+  app.get('/Items/:itemId/Images/:imageType', handleImageRedirect);
+  app.get('/Items/:itemId/Images/:imageType/:imageIndex', handleImageRedirect);
+
+  // =========================================================
+  // PlaybackInfo, 302 Direct Stream & External Subtitles
+  // =========================================================
+
+  const handlePlaybackInfo = async (c: Context<AppContext>) => {
+    const currentUser = c.get('currentUser')!;
+    const itemId = c.req.param('itemId');
+    if (!itemId) return c.json({ error: 'Item not found' }, 404);
+    const db = c.get('db');
+
+    const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+    if (!item) return c.json({ error: 'Item not found' }, 404);
+    if (!canAccessLibrary(currentUser, item.libraryId)) return c.json({ error: 'Forbidden' }, 403);
+
+    const { filesByItem, subsByFile } = await loadFilesAndSubtitles(db, [item.id]);
+    const files = filesByItem.get(item.id) ?? [];
+    const token = c.get('authToken');
+
+    return c.json({
+      MediaSources: files.map((f) =>
+        formatMediaSourceInfo(item, f, subsByFile.get(f.id) ?? [], token),
+      ),
+      PlaySessionId: generateId(),
+    });
+  };
+
+  app.post('/Items/:itemId/PlaybackInfo', requireJellyfinAuth, handlePlaybackInfo);
+  app.get('/Items/:itemId/PlaybackInfo', requireJellyfinAuth, handlePlaybackInfo);
+
+  // Pure 302 DirectPlay stream redirect (never proxies video traffic)
+  const handleVideoStreamRedirect = async (c: Context<AppContext>) => {
+    const currentUser = c.get('currentUser')!;
+    const itemId = c.req.param('itemId');
+    if (!itemId) return c.json({ error: 'Item not found' }, 404);
+    const mediaSourceId = c.req.query('MediaSourceId') || c.req.query('mediaSourceId');
+    const db = c.get('db');
+
+    const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+    if (!item) return c.json({ error: 'Item not found' }, 404);
+    if (!canAccessLibrary(currentUser, item.libraryId)) return c.json({ error: 'Forbidden' }, 403);
+
+    const files = await db
+      .select()
+      .from(mediaFiles)
+      .where(eq(mediaFiles.mediaItemId, item.id));
+
+    const targetFile = mediaSourceId
+      ? files.find((f) => f.id === mediaSourceId) ?? files[0]
+      : files[0];
+
+    if (!targetFile) {
+      return c.json({ error: 'No media file attached to this item' }, 404);
+    }
+
+    const provider = c.get('storageRegistry').get(targetFile.storageId);
+    if (!provider) {
+      return c.json({ error: `Storage provider '${targetFile.storageId}' not configured` }, 500);
+    }
+
+    const directUrl = await provider.getRedirectUrl(targetFile.remoteId);
+    return new Response(null, {
+      status: 302,
+      headers: {
+        Location: directUrl,
+        'Cache-Control': 'no-store',
+      },
+    });
+  };
+
+  app.get('/Videos/:itemId/stream', requireJellyfinAuth, handleVideoStreamRedirect);
+  app.get('/Videos/:itemId/:streamSegment', requireJellyfinAuth, async (c, next) => {
+    const seg = c.req.param('streamSegment');
+    if (/^stream(?:\.[a-z0-9]+)?$/i.test(seg)) {
+      return handleVideoStreamRedirect(c);
+    }
+    return next();
+  });
+
+  // External subtitles endpoint: /Videos/:itemId/:sourceId/Subtitles/:index/Stream.:format
+  app.get(
+    '/Videos/:itemId/:sourceId/Subtitles/:index/:streamFormat',
+    requireJellyfinAuth,
+    async (c) => {
+      const currentUser = c.get('currentUser')!;
+      const itemId = c.req.param('itemId');
+      const sourceId = c.req.param('sourceId');
+      const indexParam = Number(c.req.param('index'));
+      const streamFormat = c.req.param('streamFormat');
+
+      const formatMatch = streamFormat.match(/^stream\.([a-z0-9]+)$/i);
+      if (!formatMatch?.[1]) {
+        return c.json({ error: 'Invalid subtitle stream format' }, 400);
+      }
+
+      const db = c.get('db');
+      const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+      if (!item) return c.json({ error: 'Item not found' }, 404);
+      if (!canAccessLibrary(currentUser, item.libraryId)) return c.json({ error: 'Forbidden' }, 403);
+
+      const subs = await db
+        .select()
+        .from(mediaSubtitles)
+        .where(eq(mediaSubtitles.mediaFileId, sourceId))
+        .orderBy(asc(mediaSubtitles.fileName));
+
+      // Stream indices for external subtitles start at 2 (0=Video, 1=Audio)
+      const subIdx = indexParam >= 2 ? indexParam - 2 : indexParam;
+      const sub = subs[subIdx];
+      if (!sub) {
+        return c.json({ error: 'Subtitle stream not found' }, 404);
+      }
+
+      const provider = c.get('storageRegistry').get(sub.storageId);
+      if (!provider) {
+        return c.json({ error: `Storage provider '${sub.storageId}' not configured` }, 500);
+      }
+
+      const content = await provider.readSmallFile(sub.remoteId);
+      return new Response(content, {
+        status: 200,
+        headers: {
+          'Content-Type': getSubtitleContentType(formatMatch[1]),
+          'Cache-Control': 'public, max-age=3600',
+        },
+      });
+    },
+  );
+
+  // =========================================================
+  // Playback Progress & Played State
+  // =========================================================
+
+  async function upsertPlaybackProgress(
+    db: AppDatabase,
+    userId: string,
+    itemId: string,
+    positionTicks: number,
+    isStopped: boolean,
+  ): Promise<void> {
+    const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+    if (!item) return;
+
+    const now = new Date().toISOString();
+    const [existing] = await db
+      .select()
+      .from(userPlayback)
+      .where(and(eq(userPlayback.userId, userId), eq(userPlayback.itemId, itemId)))
+      .limit(1);
+
+    const runtime = item.runtimeTicks ?? 0;
+    const reachedAutoPlayed =
+      runtime > 0 && positionTicks > 0 && positionTicks / runtime >= AUTO_PLAYED_THRESHOLD;
+
+    let isPlayed = existing?.isPlayed ?? false;
+    let playCount = existing?.playCount ?? 0;
+    let savedPosition = Math.max(0, Math.floor(positionTicks));
+
+    if (reachedAutoPlayed) {
+      if (!isPlayed || isStopped) {
+        playCount = Math.max(1, playCount + (isStopped ? 1 : 0));
+      }
+      isPlayed = true;
+      if (isStopped) {
+        savedPosition = 0;
+      }
+    }
+
+    if (existing) {
+      await db
+        .update(userPlayback)
+        .set({
+          positionTicks: savedPosition,
+          isPlayed,
+          playCount,
+          lastPlayedAt: now,
+          updatedAt: now,
+        })
+        .where(and(eq(userPlayback.userId, userId), eq(userPlayback.itemId, itemId)));
+    } else {
+      await db.insert(userPlayback).values({
+        userId,
+        itemId,
+        positionTicks: savedPosition,
+        isPlayed,
+        playCount,
+        lastPlayedAt: now,
+        updatedAt: now,
+      });
+    }
+  }
+
+  app.post('/Sessions/Playing', requireJellyfinAuth, async (c) => {
+    const currentUser = c.get('currentUser')!;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      ItemId?: string;
+      PositionTicks?: number;
+    };
+    if (body.ItemId) {
+      await upsertPlaybackProgress(
+        c.get('db'),
+        currentUser.id,
+        body.ItemId,
+        body.PositionTicks ?? 0,
+        false,
+      );
+    }
+    return c.body(null, 204);
+  });
+
+  app.post('/Sessions/Playing/Progress', requireJellyfinAuth, async (c) => {
+    const currentUser = c.get('currentUser')!;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      ItemId?: string;
+      PositionTicks?: number;
+    };
+    if (body.ItemId) {
+      await upsertPlaybackProgress(
+        c.get('db'),
+        currentUser.id,
+        body.ItemId,
+        body.PositionTicks ?? 0,
+        false,
+      );
+    }
+    return c.body(null, 204);
+  });
+
+  app.post('/Sessions/Playing/Stopped', requireJellyfinAuth, async (c) => {
+    const currentUser = c.get('currentUser')!;
+    const body = (await c.req.json().catch(() => ({}))) as {
+      ItemId?: string;
+      PositionTicks?: number;
+    };
+    if (body.ItemId) {
+      await upsertPlaybackProgress(
+        c.get('db'),
+        currentUser.id,
+        body.ItemId,
+        body.PositionTicks ?? 0,
+        true,
+      );
+    }
+    return c.body(null, 204);
+  });
+
+  app.post('/Users/:userId/PlayedItems/:itemId', requireJellyfinAuth, async (c) => {
+    const currentUser = c.get('currentUser')!;
+    const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
+    if (!targetId) return c.json({ error: 'Forbidden' }, 403);
+
+    const itemId = c.req.param('itemId');
+    const db = c.get('db');
+    const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+    if (!item) return c.json({ error: 'Item not found' }, 404);
+
+    const now = new Date().toISOString();
+    const [existing] = await db
+      .select()
+      .from(userPlayback)
+      .where(and(eq(userPlayback.userId, targetId), eq(userPlayback.itemId, itemId)))
+      .limit(1);
+
+    const playCount = (existing?.playCount ?? 0) + 1;
+    if (existing) {
+      await db
+        .update(userPlayback)
+        .set({
+          positionTicks: 0,
+          isPlayed: true,
+          playCount,
+          lastPlayedAt: now,
+          updatedAt: now,
+        })
+        .where(and(eq(userPlayback.userId, targetId), eq(userPlayback.itemId, itemId)));
+    } else {
+      await db.insert(userPlayback).values({
+        userId: targetId,
+        itemId,
+        positionTicks: 0,
+        isPlayed: true,
+        playCount,
+        lastPlayedAt: now,
+        updatedAt: now,
+      });
+    }
+
+    return c.json({
+      PlaybackPositionTicks: 0,
+      PlayCount: playCount,
+      IsFavorite: false,
+      Played: true,
+      LastPlayedDate: now,
+      Key: itemId,
+    });
+  });
+
+  app.delete('/Users/:userId/PlayedItems/:itemId', requireJellyfinAuth, async (c) => {
+    const currentUser = c.get('currentUser')!;
+    const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
+    if (!targetId) return c.json({ error: 'Forbidden' }, 403);
+
+    const itemId = c.req.param('itemId');
+    const db = c.get('db');
+    const now = new Date().toISOString();
+
+    const [existing] = await db
+      .select()
+      .from(userPlayback)
+      .where(and(eq(userPlayback.userId, targetId), eq(userPlayback.itemId, itemId)))
+      .limit(1);
+
+    if (existing) {
+      await db
+        .update(userPlayback)
+        .set({
+          positionTicks: 0,
+          isPlayed: false,
+          updatedAt: now,
+        })
+        .where(and(eq(userPlayback.userId, targetId), eq(userPlayback.itemId, itemId)));
+    }
+
+    return c.json({
+      PlaybackPositionTicks: 0,
+      PlayCount: existing?.playCount ?? 0,
+      IsFavorite: false,
+      Played: false,
+      Key: itemId,
+    });
+  });
+
+  return app;
+}
