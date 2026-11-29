@@ -151,6 +151,7 @@ export const userPlayback = sqliteTable(
       .references(() => mediaItems.id, { onDelete: 'cascade' }),
     positionTicks: integer('position_ticks').notNull().default(0),
     isPlayed: integer('is_played', { mode: 'boolean' }).notNull().default(false),
+    isFavorite: integer('is_favorite', { mode: 'boolean' }).notNull().default(false),
     playCount: integer('play_count').notNull().default(0),
     lastPlayedAt: text('last_played_at'),
     updatedAt: text('updated_at').notNull(),

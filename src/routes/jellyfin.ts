@@ -31,7 +31,7 @@ import {
 } from '../jellyfin/dto';
 import { buildTmdbImageUrl } from '../media/tmdb';
 import type { AppContext } from '../types/context';
-import { generateId, generateToken, verifyPassword } from '../utils/crypto';
+import { generateId, generateToken, hashPassword, verifyPassword } from '../utils/crypto';
 
 const AUTO_PLAYED_THRESHOLD = 0.9;
 
@@ -138,6 +138,60 @@ async function loadFilesAndSubtitles(
   }
 
   return { filesByItem, subsByFile };
+}
+
+async function loadUnplayedCountMap(
+  db: AppDatabase,
+  userId: string,
+  items: MediaItemRow[],
+): Promise<Map<string, number>> {
+  const counts = new Map<string, number>();
+  const seriesIds = items.filter((i) => i.type === 'Series').map((i) => i.id);
+  const seasonIds = items.filter((i) => i.type === 'Season').map((i) => i.id);
+  if (seriesIds.length === 0 && seasonIds.length === 0) return counts;
+
+  const episodes: Array<{ id: string; seriesId: string | null; seasonId: string | null }> = [];
+  for (const chunk of chunkArray(seriesIds, D1_IN_CHUNK_SIZE)) {
+    const rows = await db
+      .select({ id: mediaItems.id, seriesId: mediaItems.seriesId, seasonId: mediaItems.seasonId })
+      .from(mediaItems)
+      .where(and(eq(mediaItems.type, 'Episode'), inArray(mediaItems.seriesId, chunk)));
+    episodes.push(...rows);
+  }
+  const seenEpIds = new Set(episodes.map((e) => e.id));
+  for (const chunk of chunkArray(seasonIds, D1_IN_CHUNK_SIZE)) {
+    const rows = await db
+      .select({ id: mediaItems.id, seriesId: mediaItems.seriesId, seasonId: mediaItems.seasonId })
+      .from(mediaItems)
+      .where(and(eq(mediaItems.type, 'Episode'), inArray(mediaItems.seasonId, chunk)));
+    for (const r of rows) {
+      if (!seenEpIds.has(r.id)) {
+        seenEpIds.add(r.id);
+        episodes.push(r);
+      }
+    }
+  }
+
+  if (episodes.length === 0) return counts;
+  const pbMap = await loadPlaybackMap(
+    db,
+    userId,
+    episodes.map((e) => e.id),
+  );
+
+  for (const id of seriesIds) counts.set(id, 0);
+  for (const id of seasonIds) counts.set(id, 0);
+
+  for (const ep of episodes) {
+    if (pbMap.get(ep.id)?.isPlayed) continue;
+    if (ep.seriesId && counts.has(ep.seriesId)) {
+      counts.set(ep.seriesId, (counts.get(ep.seriesId) ?? 0) + 1);
+    }
+    if (ep.seasonId && counts.has(ep.seasonId)) {
+      counts.set(ep.seasonId, (counts.get(ep.seasonId) ?? 0) + 1);
+    }
+  }
+  return counts;
 }
 
 async function getPermittedLibraryIds(db: AppDatabase, user: UserRow): Promise<string[]> {
@@ -413,6 +467,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
       targetId,
       rows.map((r) => r.id),
     );
+    const unplayedMap = await loadUnplayedCountMap(db, targetId, rows);
     const serverId = c.env.SERVER_ID || 'airfin-server-0001';
     const token = c.get('authToken');
 
@@ -422,6 +477,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
           item,
           serverId,
           playback: playbackMap.get(item.id),
+          unplayedItemCount: unplayedMap.get(item.id),
           token,
         }),
       ),
@@ -608,11 +664,45 @@ export function createJellyfinRoutes(): Hono<AppContext> {
       );
     }
 
+    const genresParam = (c.req.query('Genres') || c.req.query('genres') || '')
+      .split('|')
+      .flatMap((s) => s.split(','))
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const yearsParam = (c.req.query('Years') || c.req.query('years') || '')
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    const isFavoriteParam = (c.req.query('IsFavorite') || c.req.query('isFavorite') || '').toLowerCase();
+
+    if (genresParam.length > 0) {
+      rows = rows.filter((r) => {
+        if (!r.genresJson) return false;
+        try {
+          const itemGenres = (JSON.parse(r.genresJson) as string[]).map((g) => g.toLowerCase());
+          return genresParam.some((g) => itemGenres.includes(g));
+        } catch {
+          return false;
+        }
+      });
+    }
+
+    if (yearsParam.length > 0) {
+      const yearSet = new Set(yearsParam);
+      rows = rows.filter((r) => r.year !== null && yearSet.has(r.year));
+    }
+
     const playbackMap = await loadPlaybackMap(
       db,
       targetId,
       rows.map((r) => r.id),
     );
+
+    if (isFavoriteParam === 'true') {
+      rows = rows.filter((r) => Boolean(playbackMap.get(r.id)?.isFavorite));
+    } else if (isFavoriteParam === 'false') {
+      rows = rows.filter((r) => !playbackMap.get(r.id)?.isFavorite);
+    }
 
     if (filters.length > 0) {
       rows = rows.filter((r) => {
@@ -620,6 +710,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
         for (const f of filters) {
           if (f === 'isplayed' && !pb?.isPlayed) return false;
           if (f === 'isunplayed' && pb?.isPlayed) return false;
+          if (f === 'isfavorite' && !pb?.isFavorite) return false;
           if (f === 'isresumable' && (!pb || pb.positionTicks <= 0 || pb.isPlayed)) return false;
         }
         return true;
@@ -646,6 +737,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
 
     const total = rows.length;
     const paged = rows.slice(startIndex, startIndex + limit);
+    const unplayedMap = await loadUnplayedCountMap(db, targetId, paged);
     const serverId = c.env.SERVER_ID || 'airfin-server-0001';
     const token = c.get('authToken');
 
@@ -655,6 +747,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
           item,
           serverId,
           playback: playbackMap.get(item.id),
+          unplayedItemCount: unplayedMap.get(item.id),
           token,
         }),
       ),
@@ -1462,9 +1555,8 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     return c.body(null, 204);
   });
 
-  app.post('/users/:userId/playeditems/:itemId', requireJellyfinAuth, async (c) => {
-    const currentUser = c.get('currentUser')!;
-    const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
+  const handleMarkPlayed = async (c: Context<AppContext>) => {
+    const targetId = resolveRequestUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const itemId = c.req.param('itemId');
@@ -1481,6 +1573,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
       .limit(1);
 
     const playCount = (existing?.playCount ?? 0) + 1;
+    const isFavorite = existing?.isFavorite ?? false;
     if (existing) {
       await db
         .update(userPlayback)
@@ -1498,6 +1591,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
         itemId,
         positionTicks: 0,
         isPlayed: true,
+        isFavorite: false,
         playCount,
         lastPlayedAt: now,
         updatedAt: now,
@@ -1507,16 +1601,15 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     return c.json({
       PlaybackPositionTicks: 0,
       PlayCount: playCount,
-      IsFavorite: false,
+      IsFavorite: isFavorite,
       Played: true,
       LastPlayedDate: now,
       Key: itemId,
     });
-  });
+  };
 
-  app.delete('/users/:userId/playeditems/:itemId', requireJellyfinAuth, async (c) => {
-    const currentUser = c.get('currentUser')!;
-    const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
+  const handleUnmarkPlayed = async (c: Context<AppContext>) => {
+    const targetId = resolveRequestUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const itemId = c.req.param('itemId');
@@ -1544,11 +1637,117 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     return c.json({
       PlaybackPositionTicks: 0,
       PlayCount: existing?.playCount ?? 0,
-      IsFavorite: false,
+      IsFavorite: existing?.isFavorite ?? false,
       Played: false,
       Key: itemId,
     });
+  };
+
+  app.post('/users/:userId/playeditems/:itemId', requireJellyfinAuth, handleMarkPlayed);
+  app.post('/userplayeditems/:itemId', requireJellyfinAuth, handleMarkPlayed);
+  app.delete('/users/:userId/playeditems/:itemId', requireJellyfinAuth, handleUnmarkPlayed);
+  app.delete('/userplayeditems/:itemId', requireJellyfinAuth, handleUnmarkPlayed);
+
+  // Favorites (Add / Remove)
+  const setFavoriteState = async (c: Context<AppContext>, isFavorite: boolean) => {
+    const targetId = resolveRequestUserId(c);
+    if (!targetId) return c.json({ error: 'Forbidden' }, 403);
+
+    const itemId = c.req.param('itemId');
+    if (!itemId) return c.json({ error: 'Item not found' }, 404);
+    const db = c.get('db');
+    const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+    if (!item) return c.json({ error: 'Item not found' }, 404);
+
+    const now = new Date().toISOString();
+    const [existing] = await db
+      .select()
+      .from(userPlayback)
+      .where(and(eq(userPlayback.userId, targetId), eq(userPlayback.itemId, itemId)))
+      .limit(1);
+
+    if (existing) {
+      await db
+        .update(userPlayback)
+        .set({ isFavorite, updatedAt: now })
+        .where(and(eq(userPlayback.userId, targetId), eq(userPlayback.itemId, itemId)));
+    } else {
+      await db.insert(userPlayback).values({
+        userId: targetId,
+        itemId,
+        positionTicks: 0,
+        isPlayed: false,
+        isFavorite,
+        playCount: 0,
+        lastPlayedAt: null,
+        updatedAt: now,
+      });
+    }
+
+    return c.json({
+      PlaybackPositionTicks: existing?.positionTicks ?? 0,
+      PlayCount: existing?.playCount ?? 0,
+      IsFavorite: isFavorite,
+      Played: existing?.isPlayed ?? false,
+      ...(existing?.lastPlayedAt ? { LastPlayedDate: existing.lastPlayedAt } : {}),
+      Key: itemId,
+    });
+  };
+
+  app.post('/users/:userId/favoriteitems/:itemId', requireJellyfinAuth, (c) => setFavoriteState(c, true));
+  app.post('/userfavoriteitems/:itemId', requireJellyfinAuth, (c) => setFavoriteState(c, true));
+  app.delete('/users/:userId/favoriteitems/:itemId', requireJellyfinAuth, (c) => setFavoriteState(c, false));
+  app.delete('/userfavoriteitems/:itemId', requireJellyfinAuth, (c) => setFavoriteState(c, false));
+
+  // Logout & Change Password
+  app.post('/sessions/logout', requireJellyfinAuth, async (c) => {
+    const token = c.get('authToken');
+    if (token) {
+      await c.get('db').delete(userSessions).where(eq(userSessions.token, token));
+    }
+    return c.body(null, 204);
   });
+
+  const handleChangePassword = async (c: Context<AppContext>) => {
+    const currentUser = c.get('currentUser')!;
+    const targetId = resolveRequestUserId(c);
+    if (!targetId) return c.json({ error: 'Forbidden' }, 403);
+
+    const body = (await c.req.json().catch(() => ({}))) as {
+      CurrentPw?: string;
+      NewPw?: string;
+      ResetPassword?: boolean;
+    };
+    const newPw = body.NewPw ?? '';
+    if (!newPw || newPw.length < 4) {
+      return c.json({ error: 'New password must be at least 4 characters' }, 400);
+    }
+
+    const db = c.get('db');
+    const [targetUser] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
+    if (!targetUser) return c.json({ error: 'User not found' }, 404);
+
+    // Non-admin (or user changing own password with CurrentPw provided) must verify current password
+    if (!currentUser.isAdmin || body.CurrentPw !== undefined) {
+      const ok = await verifyPassword(body.CurrentPw ?? '', targetUser.passwordHash, targetUser.passwordSalt);
+      if (!ok) return c.json({ error: 'Current password is incorrect' }, 401);
+    }
+
+    const { hash, salt } = await hashPassword(newPw);
+    await db
+      .update(users)
+      .set({
+        passwordHash: hash,
+        passwordSalt: salt,
+        updatedAt: new Date().toISOString(),
+      })
+      .where(eq(users.id, targetId));
+
+    return c.body(null, 204);
+  };
+
+  app.post('/users/password', requireJellyfinAuth, handleChangePassword);
+  app.post('/users/:userId/password', requireJellyfinAuth, handleChangePassword);
 
   // =========================================================
   // Jellyfin 10.10+ / 12.x Auxiliary Endpoints

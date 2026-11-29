@@ -8,6 +8,13 @@
       "when": 1795979812123,
       "tag": "0000_woozy_cassandra_nova",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1795984654429,
+      "tag": "0001_green_demogoblin",
+      "breakpoints": true
     }
   ]
 }

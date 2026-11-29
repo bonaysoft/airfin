@@ -76,7 +76,7 @@ export function formatUserDataDto(
   return {
     PlaybackPositionTicks: positionTicks,
     PlayCount: playCount,
-    IsFavorite: false,
+    IsFavorite: playback?.isFavorite ?? false,
     Played: isPlayed,
     Key: item.id,
     ...(playback?.lastPlayedAt ? { LastPlayedDate: playback.lastPlayedAt } : {}),
