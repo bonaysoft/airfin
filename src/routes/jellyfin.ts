@@ -2066,6 +2066,25 @@ export function createJellyfinRoutes(): Hono<AppContext> {
       { Name: 'English (United States)', Value: 'en-us' },
     ]),
   );
+  app.get('/localization/cultures', (c) =>
+    c.json([
+      { Name: 'Chinese', DisplayName: '中文', TwoLetterISOLanguageName: 'zh', ThreeLetterISOLanguageName: 'zho', ThreeLetterISOLanguageNames: ['zho', 'chi'] },
+      { Name: 'English', DisplayName: 'English', TwoLetterISOLanguageName: 'en', ThreeLetterISOLanguageName: 'eng', ThreeLetterISOLanguageNames: ['eng'] },
+      { Name: 'Japanese', DisplayName: '日本語', TwoLetterISOLanguageName: 'ja', ThreeLetterISOLanguageName: 'jpn', ThreeLetterISOLanguageNames: ['jpn'] },
+    ]),
+  );
+  app.get('/localization/countries', (c) =>
+    c.json([
+      { Name: 'China', DisplayName: 'China', TwoLetterISORegionName: 'CN', ThreeLetterISORegionName: 'CHN' },
+      { Name: 'United States', DisplayName: 'United States', TwoLetterISORegionName: 'US', ThreeLetterISORegionName: 'USA' },
+      { Name: 'Hong Kong', DisplayName: 'Hong Kong', TwoLetterISORegionName: 'HK', ThreeLetterISORegionName: 'HKG' },
+      { Name: 'Taiwan', DisplayName: 'Taiwan', TwoLetterISORegionName: 'TW', ThreeLetterISORegionName: 'TWN' },
+      { Name: 'Japan', DisplayName: 'Japan', TwoLetterISORegionName: 'JP', ThreeLetterISORegionName: 'JPN' },
+    ]),
+  );
+  app.get('/localization/parentalratings', (c) => c.json([]));
+  app.get('/repositories', requireJellyfinAuth, (c) => c.json([]));
+  app.get('/livetv/tunerhosts/types', requireJellyfinAuth, (c) => c.json([]));
   app.get('/branding/css', (c) => c.text('', 200, { 'Content-Type': 'text/css; charset=utf-8' }));
   app.get('/system/endpoint', (c) => c.json({ IsLocal: true, IsInNetwork: true }));
 
