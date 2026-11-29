@@ -47,9 +47,9 @@ import {
 
 const AUTO_PLAYED_THRESHOLD = 0.9;
 
-function getServerInfo(env: AppContext['Bindings']) {
+function getServerInfo(env: AppContext['Bindings'], serverName?: string) {
   return {
-    ServerName: env.SERVER_NAME || 'Airfin',
+    ServerName: serverName || env.SERVER_NAME || 'Airfin',
     Version: '10.10.0',
     ProductName: 'Airfin',
     Id: env.SERVER_ID || 'airfin-server-0001',
@@ -221,7 +221,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
   // =========================================================
 
   app.get('/system/info/public', (c) => {
-    const info = getServerInfo(c.env);
+    const info = getServerInfo(c.env, c.get('runtimeSettings').serverName);
     return c.json({
       LocalAddress: new URL(c.req.url).origin,
       ServerName: info.ServerName,
@@ -237,7 +237,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
   app.post('/system/ping', (c) => c.text('Airfin'));
 
   app.get('/system/info', requireJellyfinAuth, (c) => {
-    return c.json(getServerInfo(c.env));
+    return c.json(getServerInfo(c.env, c.get('runtimeSettings').serverName));
   });
 
   // Jellyfin Desktop / Web client startup & branding endpoints
