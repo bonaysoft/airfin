@@ -2056,7 +2056,31 @@ export function createJellyfinRoutes(): Hono<AppContext> {
   app.get('/system/activitylog/entries', requireJellyfinAuth, (c) =>
     c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 }),
   );
-  app.get('/system/info/storage', requireJellyfinAuth, (c) => c.json({}));
+  app.get('/system/info/storage', requireJellyfinAuth, async (c) => {
+    const db = c.get('db');
+    const allLibs = await db.select().from(libraries).orderBy(asc(libraries.name));
+    const folder = (path: string, storageType: string, used = 0, free = 5 * 1024 * 1024 * 1024) => ({
+      Path: path,
+      FreeSpace: free,
+      UsedSpace: used,
+      StorageType: storageType,
+      DeviceId: 'airfin-edge',
+    });
+    return c.json({
+      ProgramDataFolder: folder('cloudflare://d1/airfin-db', 'Cloudflare D1', 1024 * 1024, 5 * 1024 * 1024 * 1024),
+      WebFolder: folder('cloudflare://assets/web', 'Workers Assets', 60 * 1024 * 1024, 1024 * 1024 * 1024),
+      ImageCacheFolder: folder('https://image.tmdb.org (302 CDN)', 'TMDB CDN', 0, 100 * 1024 * 1024 * 1024),
+      CacheFolder: folder('cloudflare://kv/airfin-kv', 'Cloudflare KV', 1024 * 64, 1024 * 1024 * 1024),
+      LogFolder: folder('cloudflare://workers/logs', 'Workers Logs', 0, 1024 * 1024 * 1024),
+      InternalMetadataFolder: folder('cloudflare://d1/media_items', 'Cloudflare D1', 1024 * 512, 5 * 1024 * 1024 * 1024),
+      TranscodingTempFolder: folder('disabled (DirectPlay Only)', 'None', 0, 1024 * 1024 * 1024),
+      Libraries: allLibs.map((lib) => ({
+        Id: lib.id,
+        Name: lib.name,
+        Folders: [folder(`${lib.storageId}://${lib.rootFolderId}`, 'Cloud Storage')],
+      })),
+    });
+  });
   app.get('/mediasegments/:itemId', requireJellyfinAuth, (c) =>
     c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 }),
   );
