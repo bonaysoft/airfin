@@ -1896,6 +1896,20 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     );
   });
 
+  // Media folders (Dashboard -> Users -> Access library checkboxes)
+  app.get('/library/mediafolders', requireJellyfinAuth, async (c) => {
+    if (!requireAdminUser(c)) return c.json({ error: 'Forbidden' }, 403);
+    const db = c.get('db');
+    const allLibs = await db.select().from(libraries).orderBy(asc(libraries.name));
+    const serverId = c.env.SERVER_ID || 'airfin-server-0001';
+    const items = allLibs.map((lib) => formatLibraryViewDto(lib, serverId));
+    return c.json({
+      Items: items,
+      TotalRecordCount: items.length,
+      StartIndex: 0,
+    });
+  });
+
   // List logged-in devices (Dashboard -> Devices)
   app.get('/devices', requireJellyfinAuth, async (c) => {
     if (!requireAdminUser(c)) return c.json({ error: 'Forbidden' }, 403);
@@ -1968,15 +1982,77 @@ export function createJellyfinRoutes(): Hono<AppContext> {
 
   app.get('/syncplay/list', requireJellyfinAuth, (c) => c.json([]));
   app.get('/scheduledtasks', requireJellyfinAuth, (c) => c.json([]));
-  app.get('/system/configuration/network', requireJellyfinAuth, (c) =>
+  app.get('/plugins', requireJellyfinAuth, (c) => c.json([]));
+  app.get('/packages', requireJellyfinAuth, (c) => c.json([]));
+  app.get('/system/logs', requireJellyfinAuth, (c) => c.json([]));
+  app.get('/backup', requireJellyfinAuth, (c) => c.json([]));
+  app.get('/auth/providers', requireJellyfinAuth, (c) =>
+    c.json([{ Name: 'Airfin', Id: 'Airfin.AuthProvider' }]),
+  );
+  app.get('/auth/passwordresetproviders', requireJellyfinAuth, (c) => c.json([]));
+  app.get('/auth/keys', requireJellyfinAuth, (c) =>
+    c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 }),
+  );
+  app.get('/channels', requireJellyfinAuth, (c) =>
+    c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 }),
+  );
+  app.get('/users/:userId/items/:itemId/intros', requireJellyfinAuth, (c) =>
+    c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 }),
+  );
+  app.get('/items/:itemId/intros', requireJellyfinAuth, (c) =>
+    c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 }),
+  );
+
+  // Server Configuration & named configuration sections (prevents Dashboard spinners)
+  app.get('/system/configuration', requireJellyfinAuth, (c) =>
     c.json({
-      BaseUrl: '',
-      EnableHttps: false,
-      EnableIPv4: true,
-      EnableIPv6: false,
-      EnableRemoteAccess: true,
+      ServerName: c.env.SERVER_NAME || 'Airfin',
+      UICulture: 'zh-CN',
+      QuickConnectAvailable: false,
+      EnableMetrics: false,
+      EnableFolderView: false,
+      EnableGroupingIntoCollections: false,
+      DisplaySpecialsWithinSeasons: true,
+      EnableExternalContentInSuggestions: false,
+      ImageExtractionTimeoutMs: 0,
+      MetadataOptions: [],
+      LibraryScanFanoutConcurrency: 1,
+      ParallelImageEncodingLimit: 1,
+      CastReceiverApplications: [],
+      TrickplayOptions: { EnableHwAcceleration: false, EnableHwEncoding: false },
     }),
   );
+
+  app.get('/system/configuration/:key', requireJellyfinAuth, (c) => {
+    const key = (c.req.param('key') || '').toLowerCase();
+    if (key === 'network') {
+      return c.json({
+        BaseUrl: '',
+        EnableHttps: false,
+        EnableIPv4: true,
+        EnableIPv6: false,
+        EnableRemoteAccess: true,
+      });
+    }
+    if (key === 'branding') {
+      return c.json({ LoginDisclaimer: '', CustomCss: '', SplashscreenEnabled: false });
+    }
+    if (key === 'encoding') {
+      return c.json({
+        HardwareAccelerationType: 'none',
+        EnableHardwareEncoding: false,
+        EnableThrottling: false,
+        EnableSegmentDeletion: false,
+      });
+    }
+    if (key === 'livetv') {
+      return c.json({
+        TunerHosts: [],
+        ListingProviders: [],
+      });
+    }
+    return c.json({});
+  });
   app.get('/system/activitylog/entries', requireJellyfinAuth, (c) =>
     c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 }),
   );
