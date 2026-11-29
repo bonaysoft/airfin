@@ -1,6 +1,7 @@
 export interface Env {
   DB: D1Database;
   KV: KVNamespace;
+  ASSETS?: Fetcher;
   ADMIN_TOKEN: string;
   TMDB_API_KEY?: string;
   TMDB_LANGUAGE?: string;

@@ -70,6 +70,40 @@ export function createApp(options?: CreateAppOptions): Hono<AppContext> {
     }),
   );
 
+  // Jellyfin Web static assets (for Jellyfin Desktop & browser access)
+  const redirectToWeb = () =>
+    new Response(null, {
+      status: 302,
+      headers: { Location: '/web/' },
+    });
+
+  app.get('/', (c) => (c.env.ASSETS ? redirectToWeb() : c.json({ service: 'airfin', status: 'ok' })));
+  app.on('HEAD', '/', (c) =>
+    c.env.ASSETS ? redirectToWeb() : new Response(null, { status: 200 }),
+  );
+  app.get('/web', () => redirectToWeb());
+  app.on(['GET', 'HEAD'], '/web/', async (c) => {
+    if (!c.env.ASSETS) {
+      return c.json({ error: 'Jellyfin Web assets not bundled. Run `pnpm web:sync`.' }, 404);
+    }
+    return c.env.ASSETS.fetch(c.req.raw);
+  });
+  app.on(['GET', 'HEAD'], '/web/*', async (c) => {
+    if (!c.env.ASSETS) {
+      return c.json({ error: 'Jellyfin Web assets not bundled. Run `pnpm web:sync`.' }, 404);
+    }
+    return c.env.ASSETS.fetch(c.req.raw);
+  });
+  app.on(['GET', 'HEAD'], '/favicon.ico', async (c) => {
+    if (c.env.ASSETS) {
+      const url = new URL(c.req.url);
+      url.pathname = '/web/favicon.ico';
+      const res = await c.env.ASSETS.fetch(new Request(url.toString(), c.req.raw));
+      if (res.ok) return res;
+    }
+    return new Response(null, { status: 204 });
+  });
+
   app.route('/', createAdminRoutes());
   app.route('/', createWebhookRoutes());
   app.route('/', createJellyfinRoutes());
@@ -81,12 +115,12 @@ export function createApp(options?: CreateAppOptions): Hono<AppContext> {
 
   app.notFound((c) => c.json({ error: 'Not Found' }, 404));
 
-  // Case-insensitive routing for Jellyfin API paths (non-/api/ routes)
+  // Case-insensitive routing for Jellyfin API paths (preserve case for /api/ and /web/ assets)
   const originalFetch = app.fetch.bind(app);
   app.fetch = (request, env, executionCtx) => {
     const url = new URL(request.url);
-    if (!url.pathname.toLowerCase().startsWith('/api/')) {
-      const lowerPath = url.pathname.toLowerCase();
+    const lowerPath = url.pathname.toLowerCase();
+    if (!lowerPath.startsWith('/api/') && !lowerPath.startsWith('/web/')) {
       if (lowerPath !== url.pathname) {
         url.pathname = lowerPath;
         request = new Request(url.toString(), request);

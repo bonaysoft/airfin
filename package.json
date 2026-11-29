@@ -11,7 +11,8 @@
     "test:watch": "vitest",
     "db:generate": "drizzle-kit generate",
     "db:migrate:local": "wrangler d1 migrations apply airfin-db --local",
-    "db:migrate:remote": "wrangler d1 migrations apply airfin-db --remote"
+    "db:migrate:remote": "wrangler d1 migrations apply airfin-db --remote",
+    "web:sync": "bash scripts/sync-jellyfin-web.sh"
   },
   "dependencies": {
     "drizzle-orm": "^0.44.0",
