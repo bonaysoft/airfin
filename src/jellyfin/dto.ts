@@ -139,15 +139,20 @@ export function formatMediaSourceInfo(
   });
 
   return {
-    Protocol: 'Http',
+    Protocol: 'File',
     Id: file.id,
-    Path: file.remotePath,
+    Path: `/${file.remotePath.replace(/^\/+/, '')}`,
     Type: 'Default',
     Container: container,
     Size: file.size,
     Name: file.fileName,
-    IsRemote: true,
+    IsRemote: false,
+    ETag: file.id,
     RunTimeTicks: item.runtimeTicks ?? undefined,
+    ReadAtNativeFramerate: false,
+    IgnoreDts: false,
+    IgnoreIndex: false,
+    GenPtsInput: false,
     SupportsTranscoding: false,
     SupportsDirectStream: true,
     SupportsDirectPlay: true,
