@@ -1030,13 +1030,52 @@ export function createJellyfinRoutes(): Hono<AppContext> {
       return c.json({ error: `Storage provider '${targetFile.storageId}' not configured` }, 500);
     }
 
-    const directUrl = await provider.getRedirectUrl(targetFile.remoteId);
-    return new Response(null, {
-      status: 302,
-      headers: {
-        Location: directUrl,
-        'Cache-Control': 'no-store',
-      },
+    const target = provider.getPlayTarget
+      ? await provider.getPlayTarget(targetFile.remoteId)
+      : { mode: 'redirect' as const, url: await provider.getRedirectUrl(targetFile.remoteId) };
+
+    if (target.mode === 'redirect') {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: target.url,
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+
+    const upstreamHeaders = new Headers(target.headers ?? {});
+    for (const key of ['range', 'if-range', 'if-none-match', 'if-modified-since']) {
+      const val = c.req.header(key);
+      if (val) upstreamHeaders.set(key, val);
+    }
+
+    const method = c.req.method.toUpperCase() === 'HEAD' ? 'HEAD' : 'GET';
+    const upstream = await globalThis.fetch(target.url, {
+      method,
+      headers: upstreamHeaders,
+    });
+
+    const respHeaders = new Headers();
+    for (const key of [
+      'content-type',
+      'content-length',
+      'content-range',
+      'accept-ranges',
+      'etag',
+      'last-modified',
+    ]) {
+      const val = upstream.headers.get(key);
+      if (val) respHeaders.set(key, val);
+    }
+    if (!respHeaders.has('accept-ranges')) {
+      respHeaders.set('accept-ranges', 'bytes');
+    }
+    respHeaders.set('cache-control', 'no-store');
+
+    return new Response(method === 'HEAD' ? null : upstream.body, {
+      status: upstream.status,
+      headers: respHeaders,
     });
   };
 

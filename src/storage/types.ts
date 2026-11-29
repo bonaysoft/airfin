@@ -22,6 +22,10 @@ export interface StorageChangesResult {
   hasMore: boolean;
 }
 
+export type PlayTarget =
+  | { mode: 'redirect'; url: string }
+  | { mode: 'proxy'; url: string; headers?: Record<string, string> };
+
 export interface StorageProvider {
   readonly storageId: string;
   listChanges(
@@ -30,5 +34,6 @@ export interface StorageProvider {
   ): Promise<StorageChangesResult>;
   resolveByPath(path: string, rootFolderId?: string): Promise<StorageFile | null>;
   getRedirectUrl(remoteId: string): Promise<string>;
+  getPlayTarget?(remoteId: string): Promise<PlayTarget>;
   readSmallFile(remoteId: string): Promise<string>;
 }

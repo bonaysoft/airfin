@@ -1,5 +1,11 @@
 import { base64UrlEncode, pemToArrayBuffer } from '../utils/crypto';
-import type { StorageChange, StorageChangesResult, StorageFile, StorageProvider } from './types';
+import type {
+  PlayTarget,
+  StorageChange,
+  StorageChangesResult,
+  StorageFile,
+  StorageProvider,
+} from './types';
 
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
@@ -409,6 +415,17 @@ export class GoogleDriveProvider implements StorageProvider {
   public async getRedirectUrl(remoteId: string): Promise<string> {
     const token = await this.getAccessToken();
     return `${DRIVE_API_BASE}/files/${encodeURIComponent(remoteId)}?alt=media&supportsAllDrives=true&access_token=${encodeURIComponent(token)}`;
+  }
+
+  public async getPlayTarget(remoteId: string): Promise<PlayTarget> {
+    const token = await this.getAccessToken();
+    return {
+      mode: 'proxy',
+      url: `${DRIVE_API_BASE}/files/${encodeURIComponent(remoteId)}?alt=media&supportsAllDrives=true`,
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    };
   }
 
   public async readSmallFile(remoteId: string): Promise<string> {
