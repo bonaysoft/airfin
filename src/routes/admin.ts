@@ -1,29 +1,592 @@
 import { asc, eq } from 'drizzle-orm';
 import { Hono, type MiddlewareHandler } from 'hono';
-import { libraries, syncState, users } from '../db';
+import { deleteSetting, maskSecret, upsertSetting } from '../config/runtime';
+import { libraries, storageConfigs, syncState, userSessions, users } from '../db';
+import { extractJellyfinAuth } from '../jellyfin/auth';
+import { GoogleDriveProvider } from '../storage/gdrive';
 import { MockStorageProvider } from '../storage/mock';
 import type { AppContext } from '../types/context';
-import { generateId, hashPassword, timingSafeEqual } from '../utils/crypto';
+import type { StorageConfigItem } from '../types/env';
+import { generateId, generateToken, hashPassword, timingSafeEqual } from '../utils/crypto';
 
-const requireAdminToken: MiddlewareHandler<AppContext> = async (c, next) => {
-  const expected = c.env.ADMIN_TOKEN;
-  if (!expected) {
-    return c.json({ error: 'ADMIN_TOKEN is not configured on the server' }, 500);
-  }
-  const auth = c.req.header('Authorization') ?? '';
-  const token =
-    c.req.header('X-Admin-Token') ??
-    (auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : '');
+const GOOGLE_OAUTH_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
+const GOOGLE_OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const DRIVE_READONLY_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 
-  if (!token || !timingSafeEqual(token, expected)) {
-    return c.json({ error: 'Unauthorized admin request' }, 401);
+const requireAdminAuth: MiddlewareHandler<AppContext> = async (c, next) => {
+  const authHeader = c.req.header('Authorization') ?? '';
+  const bearerToken = authHeader.toLowerCase().startsWith('bearer ')
+    ? authHeader.slice(7).trim()
+    : '';
+  const adminHeaderToken = c.req.header('X-Admin-Token') ?? '';
+  const { token: jellyfinToken } = extractJellyfinAuth(c);
+
+  const candidateToken = adminHeaderToken || bearerToken || jellyfinToken || '';
+
+  // 1. Check ADMIN_TOKEN if configured
+  const expectedAdminToken = c.env.ADMIN_TOKEN;
+  if (
+    expectedAdminToken &&
+    candidateToken &&
+    timingSafeEqual(candidateToken, expectedAdminToken)
+  ) {
+    await next();
+    return;
   }
-  await next();
+
+  // 2. Check authenticated admin user session token
+  if (candidateToken) {
+    const db = c.get('db');
+    const rows = await db
+      .select({ user: users })
+      .from(userSessions)
+      .innerJoin(users, eq(userSessions.userId, users.id))
+      .where(eq(userSessions.token, candidateToken))
+      .limit(1);
+
+    if (rows[0]?.user.isAdmin) {
+      c.set('currentUser', rows[0].user);
+      c.set('authToken', candidateToken);
+      await next();
+      return;
+    }
+  }
+
+  return c.json({ error: 'Unauthorized admin request' }, 401);
 };
+
+interface PendingOAuthState {
+  storageId: string;
+  name: string;
+  clientId: string;
+  clientSecret: string;
+  returnTo: string;
+}
 
 export function createAdminRoutes(): Hono<AppContext> {
   const app = new Hono<AppContext>();
-  app.use('/api/admin/*', requireAdminToken);
+
+  // =========================================================
+  // Public Setup Bootstrap API (safe status + 0-user init)
+  // =========================================================
+
+  app.get('/api/setup/status', async (c) => {
+    const db = c.get('db');
+    const [allUsers, allLibs, dbStorages] = await Promise.all([
+      db.select({ id: users.id }).from(users),
+      db.select({ id: libraries.id }).from(libraries),
+      db.select({ id: storageConfigs.id }).from(storageConfigs),
+    ]);
+    const settings = c.get('runtimeSettings');
+    const storageCount = Math.max(dbStorages.length, c.get('storageRegistry').listIds().length);
+
+    return c.json({
+      initialized: allUsers.length > 0,
+      setupCompleted: settings.setupCompleted || (allUsers.length > 0 && allLibs.length > 0),
+      userCount: allUsers.length,
+      storageCount,
+      libraryCount: allLibs.length,
+      hasTmdb: Boolean(settings.tmdbApiKey),
+      serverName: settings.serverName,
+    });
+  });
+
+  app.post('/api/setup/init', async (c) => {
+    const db = c.get('db');
+    const existingUsers = await db.select({ id: users.id }).from(users).limit(1);
+    if (existingUsers.length > 0) {
+      return c.json({ error: 'Server is already initialized' }, 403);
+    }
+
+    const body = (await c.req.json()) as {
+      username?: string;
+      password?: string;
+      serverName?: string;
+    };
+    const username = body.username?.trim();
+    const password = body.password ?? '';
+    if (!username || password.length < 4) {
+      return c.json({ error: '用户名不能为空且密码至少 4 位' }, 400);
+    }
+
+    if (body.serverName?.trim()) {
+      await upsertSetting(db, 'server_name', body.serverName.trim());
+    }
+
+    const { hash, salt } = await hashPassword(password);
+    const now = new Date().toISOString();
+    const userId = generateId();
+
+    await db.insert(users).values({
+      id: userId,
+      username,
+      passwordHash: hash,
+      passwordSalt: salt,
+      isAdmin: true,
+      allowedLibraryIds: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const token = generateToken();
+    await db.insert(userSessions).values({
+      token,
+      userId,
+      client: 'Airfin Setup',
+      deviceName: 'Web Browser',
+      deviceId: generateId(),
+      appVersion: '1.0.0',
+      createdAt: now,
+      lastActiveAt: now,
+    });
+
+    return c.json(
+      {
+        ok: true,
+        token,
+        user: { id: userId, username, isAdmin: true },
+      },
+      201,
+    );
+  });
+
+  app.post('/api/setup/complete', requireAdminAuth, async (c) => {
+    await upsertSetting(c.get('db'), 'setup_completed', 'true');
+    return c.json({ ok: true });
+  });
+
+  // =========================================================
+  // Public Google OAuth2 Callback (validated by KV state)
+  // =========================================================
+
+  app.get('/api/oauth/gdrive/callback', async (c) => {
+    const code = c.req.query('code');
+    const stateKey = c.req.query('state');
+    const oauthError = c.req.query('error');
+
+    const renderResult = (redirectUrl: string, errorMsg?: string) => {
+      if (errorMsg) {
+        const sep = redirectUrl.includes('?') ? '&' : '?';
+        return c.redirect(`${redirectUrl}${sep}oauth_error=${encodeURIComponent(errorMsg)}`, 302);
+      }
+      return c.redirect(redirectUrl, 302);
+    };
+
+    if (oauthError) {
+      return renderResult('/setup?step=3', `Google 授权取消或失败: ${oauthError}`);
+    }
+    if (!code || !stateKey) {
+      return renderResult('/setup?step=3', '缺少 OAuth code 或 state 参数');
+    }
+
+    const rawState = await c.env.KV.get(`oauth:gdrive:${stateKey}`);
+    if (!rawState) {
+      return renderResult('/setup?step=3', 'OAuth state 已过期或无效，请重试');
+    }
+    await c.env.KV.delete(`oauth:gdrive:${stateKey}`);
+
+    const pending = JSON.parse(rawState) as PendingOAuthState;
+    const origin = new URL(c.req.url).origin;
+    const redirectUri = `${origin}/api/oauth/gdrive/callback`;
+
+    const tokenRes = await fetch(GOOGLE_OAUTH_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code,
+        client_id: pending.clientId,
+        client_secret: pending.clientSecret,
+        redirect_uri: redirectUri,
+        grant_type: 'authorization_code',
+      }).toString(),
+    });
+
+    if (!tokenRes.ok) {
+      const errText = await tokenRes.text();
+      return renderResult(pending.returnTo, `换取 Token 失败: ${errText.slice(0, 160)}`);
+    }
+
+    const tokenData = (await tokenRes.json()) as {
+      refresh_token?: string;
+      access_token?: string;
+    };
+    if (!tokenData.refresh_token) {
+      return renderResult(
+        pending.returnTo,
+        'Google 未返回 refresh_token，请在 Google 账号权限里移除本应用后重试授权',
+      );
+    }
+
+    const db = c.get('db');
+    const now = new Date().toISOString();
+    const configPayload: StorageConfigItem = {
+      id: pending.storageId,
+      type: 'gdrive',
+      clientId: pending.clientId,
+      clientSecret: pending.clientSecret,
+      refreshToken: tokenData.refresh_token,
+    };
+
+    const [existing] = await db
+      .select()
+      .from(storageConfigs)
+      .where(eq(storageConfigs.id, pending.storageId))
+      .limit(1);
+
+    if (existing) {
+      await db
+        .update(storageConfigs)
+        .set({
+          name: pending.name,
+          type: 'gdrive',
+          configJson: JSON.stringify(configPayload),
+          updatedAt: now,
+        })
+        .where(eq(storageConfigs.id, pending.storageId));
+    } else {
+      await db.insert(storageConfigs).values({
+        id: pending.storageId,
+        name: pending.name,
+        type: 'gdrive',
+        configJson: JSON.stringify(configPayload),
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    if (tokenData.access_token) {
+      await c.env.KV.put(`gdrive:token:${pending.storageId}`, tokenData.access_token, {
+        expirationTtl: 3000,
+      });
+    }
+
+    const sep = pending.returnTo.includes('?') ? '&' : '?';
+    return c.redirect(
+      `${pending.returnTo}${sep}oauth=ok&storageId=${encodeURIComponent(pending.storageId)}`,
+      302,
+    );
+  });
+
+  // All /api/admin/* endpoints require either ADMIN_TOKEN or an admin user session
+  app.use('/api/admin/*', requireAdminAuth);
+
+  // =========================================================
+  // System Settings (TMDB, Server Name, Webhook Secrets)
+  // =========================================================
+
+  app.get('/api/admin/settings', (c) => {
+    const settings = c.get('runtimeSettings');
+    return c.json({
+      serverName: settings.serverName,
+      tmdbLanguage: settings.tmdbLanguage,
+      hasTmdbApiKey: Boolean(settings.tmdbApiKey),
+      tmdbApiKeyMasked: maskSecret(settings.tmdbApiKey),
+      hasWebhookSecret: Boolean(settings.webhookSecret),
+      webhookSecretMasked: maskSecret(settings.webhookSecret),
+      hasHolyarrsSecret: Boolean(settings.holyarrsWebhookSecret),
+      holyarrsSecretMasked: maskSecret(settings.holyarrsWebhookSecret),
+    });
+  });
+
+  app.put('/api/admin/settings', async (c) => {
+    const body = (await c.req.json()) as {
+      serverName?: string;
+      tmdbApiKey?: string;
+      tmdbLanguage?: string;
+      webhookSecret?: string;
+      holyarrsWebhookSecret?: string;
+    };
+    const db = c.get('db');
+
+    if (body.serverName !== undefined && body.serverName.trim()) {
+      await upsertSetting(db, 'server_name', body.serverName.trim());
+    }
+    if (body.tmdbLanguage !== undefined && body.tmdbLanguage.trim()) {
+      await upsertSetting(db, 'tmdb_language', body.tmdbLanguage.trim());
+    }
+    if (body.tmdbApiKey !== undefined) {
+      const trimmed = body.tmdbApiKey.trim();
+      if (trimmed) await upsertSetting(db, 'tmdb_api_key', trimmed);
+      else await deleteSetting(db, 'tmdb_api_key');
+    }
+    if (body.webhookSecret !== undefined) {
+      const trimmed = body.webhookSecret.trim();
+      if (trimmed) await upsertSetting(db, 'webhook_secret', trimmed);
+      else await deleteSetting(db, 'webhook_secret');
+    }
+    if (body.holyarrsWebhookSecret !== undefined) {
+      const trimmed = body.holyarrsWebhookSecret.trim();
+      if (trimmed) await upsertSetting(db, 'holyarrs_webhook_secret', trimmed);
+      else await deleteSetting(db, 'holyarrs_webhook_secret');
+    }
+
+    return c.json({ ok: true });
+  });
+
+  app.post('/api/admin/settings/test-tmdb', async (c) => {
+    const body = (await c.req.json().catch(() => ({}))) as { apiKey?: string };
+    const apiKey = body.apiKey?.trim() || c.get('runtimeSettings').tmdbApiKey;
+    if (!apiKey) {
+      return c.json({ ok: false, error: '请先填写 TMDB API Key' }, 400);
+    }
+
+    const isBearer = apiKey.startsWith('eyJ') || apiKey.length > 64;
+    const url = isBearer
+      ? 'https://api.themoviedb.org/3/configuration'
+      : `https://api.themoviedb.org/3/configuration?api_key=${encodeURIComponent(apiKey)}`;
+    const headers: Record<string, string> = { Accept: 'application/json' };
+    if (isBearer) headers['Authorization'] = `Bearer ${apiKey}`;
+
+    try {
+      const res = await fetch(url, { headers });
+      if (!res.ok) {
+        return c.json({ ok: false, error: `TMDB 返回 HTTP ${res.status}，请检查 Key 是否正确` });
+      }
+      return c.json({ ok: true, message: 'TMDB 连接测试成功' });
+    } catch (err) {
+      return c.json({ ok: false, error: (err as Error).message });
+    }
+  });
+
+  // =========================================================
+  // Storage Providers Management (D1 + Env + Folder Browser)
+  // =========================================================
+
+  app.get('/api/admin/storages', async (c) => {
+    const db = c.get('db');
+    const dbRows = await db.select().from(storageConfigs).orderBy(asc(storageConfigs.id));
+    const dbIds = new Set(dbRows.map((r) => r.id));
+
+    const items: Array<{
+      id: string;
+      name: string;
+      type: string;
+      authMode: string;
+      accountHint?: string;
+      source: 'db' | 'env';
+      updatedAt?: string;
+    }> = [];
+
+    for (const row of dbRows) {
+      let cfg: Partial<StorageConfigItem> = {};
+      try {
+        cfg = JSON.parse(row.configJson) as Partial<StorageConfigItem>;
+      } catch {
+        // ignore
+      }
+      const authMode =
+        row.type === 'mock'
+          ? 'mock'
+          : cfg.serviceAccountEmail
+            ? 'service_account'
+            : 'oauth2';
+      items.push({
+        id: row.id,
+        name: row.name,
+        type: row.type,
+        authMode,
+        accountHint: cfg.serviceAccountEmail || (cfg.clientId ? `OAuth (${cfg.clientId.slice(0, 12)}...)` : undefined),
+        source: 'db',
+        updatedAt: row.updatedAt,
+      });
+    }
+
+    for (const id of c.get('storageRegistry').listIds()) {
+      if (dbIds.has(id)) continue;
+      items.push({
+        id,
+        name: id,
+        type: 'env',
+        authMode: 'env',
+        source: 'env',
+      });
+    }
+
+    return c.json({ storages: items });
+  });
+
+  app.post('/api/admin/storages', async (c) => {
+    const body = (await c.req.json()) as {
+      id?: string;
+      name?: string;
+      type?: 'gdrive' | 'mock';
+      serviceAccountJson?: string;
+      serviceAccountEmail?: string;
+      privateKey?: string;
+      clientId?: string;
+      clientSecret?: string;
+      refreshToken?: string;
+    };
+
+    const id = (body.id || 'gdrive-main').trim();
+    const type = body.type || 'gdrive';
+    const name = (body.name || id).trim();
+
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(id)) {
+      return c.json({ error: '存储 ID 仅支持字母、数字、下划线和连字符' }, 400);
+    }
+
+    let cfg: StorageConfigItem;
+    if (type === 'mock') {
+      cfg = { id, type: 'mock' };
+    } else if (body.serviceAccountJson) {
+      let parsed: { client_email?: string; private_key?: string };
+      try {
+        parsed = JSON.parse(body.serviceAccountJson) as {
+          client_email?: string;
+          private_key?: string;
+        };
+      } catch {
+        return c.json({ error: 'Service Account JSON 格式无效' }, 400);
+      }
+      if (!parsed.client_email || !parsed.private_key) {
+        return c.json({ error: 'JSON 中缺少 client_email 或 private_key 字段' }, 400);
+      }
+      cfg = {
+        id,
+        type: 'gdrive',
+        serviceAccountEmail: parsed.client_email.trim(),
+        privateKey: parsed.private_key,
+      };
+    } else if (body.serviceAccountEmail && body.privateKey) {
+      cfg = {
+        id,
+        type: 'gdrive',
+        serviceAccountEmail: body.serviceAccountEmail.trim(),
+        privateKey: body.privateKey,
+      };
+    } else if (body.clientId && body.clientSecret && body.refreshToken) {
+      cfg = {
+        id,
+        type: 'gdrive',
+        clientId: body.clientId.trim(),
+        clientSecret: body.clientSecret.trim(),
+        refreshToken: body.refreshToken.trim(),
+      };
+    } else {
+      return c.json({ error: '请提供有效的 Service Account JSON 或 OAuth2 凭证' }, 400);
+    }
+
+    const db = c.get('db');
+    const now = new Date().toISOString();
+    const [existing] = await db
+      .select()
+      .from(storageConfigs)
+      .where(eq(storageConfigs.id, id))
+      .limit(1);
+
+    if (existing) {
+      await db
+        .update(storageConfigs)
+        .set({ name, type, configJson: JSON.stringify(cfg), updatedAt: now })
+        .where(eq(storageConfigs.id, id));
+    } else {
+      await db.insert(storageConfigs).values({
+        id,
+        name,
+        type,
+        configJson: JSON.stringify(cfg),
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    // Clear cached token when credentials change
+    await c.env.KV.delete(`gdrive:token:${id}`);
+
+    // Register immediately on current request registry for optional inline test
+    if (type === 'gdrive') {
+      c.get('storageRegistry').register(new GoogleDriveProvider(id, cfg, { kv: c.env.KV }));
+    } else {
+      c.get('storageRegistry').register(new MockStorageProvider(id, c.env.KV));
+    }
+
+    return c.json({ ok: true, storage: { id, name, type } }, 201);
+  });
+
+  app.delete('/api/admin/storages/:id', async (c) => {
+    const id = c.req.param('id');
+    const db = c.get('db');
+    const [existing] = await db
+      .select()
+      .from(storageConfigs)
+      .where(eq(storageConfigs.id, id))
+      .limit(1);
+    if (!existing) return c.json({ error: 'Storage config not found in database' }, 404);
+
+    await db.delete(storageConfigs).where(eq(storageConfigs.id, id));
+    await c.env.KV.delete(`gdrive:token:${id}`);
+    return c.json({ ok: true, deletedId: id });
+  });
+
+  app.post('/api/admin/storages/:id/test', async (c) => {
+    const id = c.req.param('id');
+    const provider = c.get('storageRegistry').get(id);
+    if (!provider) return c.json({ ok: false, error: `未找到存储 '${id}'` }, 404);
+    if (!provider.testConnection) return c.json({ ok: true, account: id });
+
+    const result = await provider.testConnection();
+    return c.json(result);
+  });
+
+  app.get('/api/admin/storages/:id/folders', async (c) => {
+    const id = c.req.param('id');
+    const parentId = c.req.query('parentId') || undefined;
+    const provider = c.get('storageRegistry').get(id);
+    if (!provider) return c.json({ error: `未找到存储 '${id}'` }, 404);
+    if (!provider.listFolders) return c.json({ folders: [] });
+
+    try {
+      const folders = await provider.listFolders(parentId);
+      return c.json({ folders });
+    } catch (err) {
+      return c.json({ error: (err as Error).message }, 502);
+    }
+  });
+
+  app.post('/api/admin/oauth/gdrive/start', async (c) => {
+    const body = (await c.req.json()) as {
+      storageId?: string;
+      name?: string;
+      clientId?: string;
+      clientSecret?: string;
+      returnTo?: string;
+    };
+
+    const clientId = body.clientId?.trim();
+    const clientSecret = body.clientSecret?.trim();
+    if (!clientId || !clientSecret) {
+      return c.json({ error: 'clientId 和 clientSecret 不能为空' }, 400);
+    }
+
+    const storageId = (body.storageId || 'gdrive-main').trim();
+    const name = (body.name || 'Google Drive').trim();
+    const returnTo = body.returnTo?.startsWith('/') ? body.returnTo : '/setup?step=3';
+
+    const state = generateToken();
+    const pending: PendingOAuthState = {
+      storageId,
+      name,
+      clientId,
+      clientSecret,
+      returnTo,
+    };
+    await c.env.KV.put(`oauth:gdrive:${state}`, JSON.stringify(pending), { expirationTtl: 600 });
+
+    const origin = new URL(c.req.url).origin;
+    const redirectUri = `${origin}/api/oauth/gdrive/callback`;
+
+    const authUrl = new URL(GOOGLE_OAUTH_AUTH_URL);
+    authUrl.searchParams.set('client_id', clientId);
+    authUrl.searchParams.set('redirect_uri', redirectUri);
+    authUrl.searchParams.set('response_type', 'code');
+    authUrl.searchParams.set('scope', DRIVE_READONLY_SCOPE);
+    authUrl.searchParams.set('access_type', 'offline');
+    authUrl.searchParams.set('prompt', 'consent');
+    authUrl.searchParams.set('state', state);
+
+    return c.json({ authUrl: authUrl.toString(), redirectUri });
+  });
 
   // =========================================================
   // Users Management
@@ -37,7 +600,9 @@ export function createAdminRoutes(): Hono<AppContext> {
         id: u.id,
         username: u.username,
         isAdmin: u.isAdmin,
-        allowedLibraryIds: u.allowedLibraryIds ? (JSON.parse(u.allowedLibraryIds) as string[]) : null,
+        allowedLibraryIds: u.allowedLibraryIds
+          ? (JSON.parse(u.allowedLibraryIds) as string[])
+          : null,
         createdAt: u.createdAt,
         updatedAt: u.updatedAt,
       })),

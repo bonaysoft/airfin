@@ -226,6 +226,21 @@ export const customListItems = sqliteTable(
   ],
 );
 
+export const appSettings = sqliteTable('app_settings', {
+  key: text('key').primaryKey(),
+  value: text('value').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export const storageConfigs = sqliteTable('storage_configs', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  type: text('type').notNull(), // 'gdrive' | 'mock'
+  configJson: text('config_json').notNull(),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
 export type UserRow = typeof users.$inferSelect;
 export type LibraryRow = typeof libraries.$inferSelect;
 export type MediaItemRow = typeof mediaItems.$inferSelect;
@@ -235,3 +250,5 @@ export type UserPlaybackRow = typeof userPlayback.$inferSelect;
 export type SyncStateRow = typeof syncState.$inferSelect;
 export type ApiKeyRow = typeof apiKeys.$inferSelect;
 export type CustomListRow = typeof customLists.$inferSelect;
+export type AppSettingRow = typeof appSettings.$inferSelect;
+export type StorageConfigRow = typeof storageConfigs.$inferSelect;

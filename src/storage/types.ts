@@ -26,6 +26,18 @@ export type PlayTarget =
   | { mode: 'redirect'; url: string }
   | { mode: 'proxy'; url: string; headers?: Record<string, string> };
 
+export interface StorageFolder {
+  id: string;
+  name: string;
+  isSharedDrive?: boolean;
+}
+
+export interface StorageTestResult {
+  ok: boolean;
+  account?: string;
+  error?: string;
+}
+
 export interface StorageProvider {
   readonly storageId: string;
   listChanges(
@@ -36,4 +48,6 @@ export interface StorageProvider {
   getRedirectUrl(remoteId: string): Promise<string>;
   getPlayTarget?(remoteId: string): Promise<PlayTarget>;
   readSmallFile(remoteId: string): Promise<string>;
+  listFolders?(parentId?: string): Promise<StorageFolder[]>;
+  testConnection?(): Promise<StorageTestResult>;
 }

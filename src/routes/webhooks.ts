@@ -18,9 +18,10 @@ export function createWebhookRoutes(): Hono<AppContext> {
 
   // 1. Generic standard event webhook
   app.post('/api/webhooks/generic', async (c) => {
+    const settings = c.get('runtimeSettings');
     if (
       !verifyGenericSecret(
-        c.env.WEBHOOK_SECRET,
+        settings.webhookSecret,
         c.req.header('Authorization'),
         c.req.header('X-Webhook-Secret'),
       )
@@ -53,7 +54,7 @@ export function createWebhookRoutes(): Hono<AppContext> {
   // 2. HolyArrs webhook adapter (supports optional HMAC-SHA256 signature verification)
   app.post('/api/webhooks/holyarrs', async (c) => {
     const rawBody = await c.req.text();
-    const secret = c.env.HOLYARRS_WEBHOOK_SECRET;
+    const secret = c.get('runtimeSettings').holyarrsWebhookSecret;
 
     if (secret) {
       const sig =
@@ -159,9 +160,10 @@ export function createWebhookRoutes(): Hono<AppContext> {
 
   // 3. Sonarr / Radarr webhook adapter
   app.post('/api/webhooks/arr', async (c) => {
+    const settings = c.get('runtimeSettings');
     if (
       !verifyGenericSecret(
-        c.env.WEBHOOK_SECRET,
+        settings.webhookSecret,
         c.req.header('Authorization'),
         c.req.header('X-Api-Key'),
       )

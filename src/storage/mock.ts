@@ -1,4 +1,11 @@
-import type { StorageChange, StorageChangesResult, StorageFile, StorageProvider } from './types';
+import type {
+  StorageChange,
+  StorageChangesResult,
+  StorageFile,
+  StorageFolder,
+  StorageProvider,
+  StorageTestResult,
+} from './types';
 
 export interface MockFileEntry {
   remoteId: string;
@@ -269,5 +276,33 @@ export class MockStorageProvider implements StorageProvider {
       throw new Error(`Mock file not found: ${remoteId}`);
     }
     return entry.content ?? '';
+  }
+
+  public async testConnection(): Promise<StorageTestResult> {
+    return { ok: true, account: `mock:${this.storageId}` };
+  }
+
+  public async listFolders(parentId?: string): Promise<StorageFolder[]> {
+    const state = await this.loadState();
+    const prefix =
+      !parentId || parentId === '__roots__' || parentId === 'root' ? '' : `${normalizePath(parentId)}/`;
+    const folderSet = new Set<string>();
+
+    for (const f of Object.values(state.files)) {
+      if (prefix && !f.path.startsWith(prefix)) continue;
+      const rest = prefix ? f.path.slice(prefix.length) : f.path;
+      const slash = rest.indexOf('/');
+      if (slash > 0) {
+        const childName = rest.slice(0, slash);
+        folderSet.add(childName);
+      }
+    }
+
+    return Array.from(folderSet)
+      .sort()
+      .map((name) => ({
+        id: prefix ? `${prefix}${name}` : name,
+        name,
+      }));
   }
 }

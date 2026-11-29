@@ -1,3 +1,4 @@
+import type { RuntimeSettings } from '../config/runtime';
 import type { AppDatabase, UserRow } from '../db';
 import type { TmdbClient } from '../media/tmdb';
 import type { StorageRegistry } from '../storage/registry';
@@ -17,6 +18,7 @@ export interface AppVariables {
   storageRegistry: StorageRegistry;
   tmdb: TmdbClient;
   syncEngine: SyncEngine;
+  runtimeSettings: RuntimeSettings;
   currentUser?: UserRow;
   authToken?: string;
   clientInfo?: JellyfinClientInfo;

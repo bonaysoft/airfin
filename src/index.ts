@@ -1,7 +1,7 @@
 import { createApp } from './app';
+import { loadRuntimeSettings, loadStorageRegistry } from './config/runtime';
 import { createDb } from './db';
 import { TmdbClient } from './media/tmdb';
-import { StorageRegistry } from './storage/registry';
 import { SyncEngine } from './sync/engine';
 import type { Env } from './types/env';
 
@@ -16,10 +16,11 @@ export default {
     _ctx: ExecutionContext,
   ): Promise<void> {
     const db = createDb(env.DB);
-    const storageRegistry = StorageRegistry.fromEnv(env);
+    const settings = await loadRuntimeSettings(db, env);
+    const storageRegistry = await loadStorageRegistry(db, env);
     const tmdb = new TmdbClient({
-      apiKey: env.TMDB_API_KEY,
-      language: env.TMDB_LANGUAGE || 'zh-CN',
+      apiKey: settings.tmdbApiKey,
+      language: settings.tmdbLanguage,
       kv: env.KV,
     });
     const syncEngine = new SyncEngine(db, storageRegistry, tmdb);

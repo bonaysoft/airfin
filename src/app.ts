@@ -1,13 +1,15 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
-import { createDb } from './db';
+import { loadRuntimeSettings, loadStorageRegistry } from './config/runtime';
+import { createDb, users } from './db';
 import { TmdbClient } from './media/tmdb';
 import { createAdminRoutes } from './routes/admin';
 import { createJellyfinRoutes } from './routes/jellyfin';
 import { createWebhookRoutes } from './routes/webhooks';
-import { StorageRegistry } from './storage/registry';
+import type { StorageRegistry } from './storage/registry';
 import { SyncEngine } from './sync/engine';
 import type { AppContext } from './types/context';
+import { renderAirfinUi } from './ui/admin-ui';
 
 export interface CreateAppOptions {
   storageRegistry?: StorageRegistry;
@@ -38,22 +40,24 @@ export function createApp(options?: CreateAppOptions): Hono<AppContext> {
     }),
   );
 
-  // Inject per-request services
+  // Inject per-request services (merging D1 runtime settings/storages with env)
   app.use('*', async (c, next) => {
     const db = createDb(c.env.DB);
+    const runtimeSettings = await loadRuntimeSettings(db, c.env);
     const storageRegistry =
-      options?.storageRegistry ?? StorageRegistry.fromEnv(c.env, options?.fetchFn);
+      options?.storageRegistry ?? (await loadStorageRegistry(db, c.env, options?.fetchFn));
     const tmdb =
       options?.tmdbClient ??
       new TmdbClient({
-        apiKey: c.env.TMDB_API_KEY,
-        language: c.env.TMDB_LANGUAGE || 'zh-CN',
+        apiKey: runtimeSettings.tmdbApiKey,
+        language: runtimeSettings.tmdbLanguage,
         kv: c.env.KV,
         fetchFn: options?.fetchFn,
       });
     const syncEngine = new SyncEngine(db, storageRegistry, tmdb);
 
     c.set('db', db);
+    c.set('runtimeSettings', runtimeSettings);
     c.set('storageRegistry', storageRegistry);
     c.set('tmdb', tmdb);
     c.set('syncEngine', syncEngine);
@@ -66,23 +70,45 @@ export function createApp(options?: CreateAppOptions): Hono<AppContext> {
     c.json({
       status: 'ok',
       service: 'airfin',
-      serverName: c.env.SERVER_NAME || 'Airfin',
+      serverName: c.get('runtimeSettings').serverName,
     }),
   );
 
-  // Jellyfin Web static assets (for Jellyfin Desktop & browser access)
-  const redirectToWeb = () =>
+  // Airfin Guided Setup Wizard & Admin Console UI
+  app.get('/setup', (c) => c.html(renderAirfinUi('setup')));
+  app.get('/admin', (c) => c.html(renderAirfinUi('admin')));
+
+  // Jellyfin Web static assets (auto-redirect to /setup if no users exist yet)
+  const redirectTo = (location: string) =>
     new Response(null, {
       status: 302,
-      headers: { Location: '/web/' },
+      headers: { Location: location },
     });
 
-  app.get('/', (c) => (c.env.ASSETS ? redirectToWeb() : c.json({ service: 'airfin', status: 'ok' })));
+  const isUninitialized = async (db: ReturnType<typeof createDb>): Promise<boolean> => {
+    const existing = await db.select({ id: users.id }).from(users).limit(1);
+    return existing.length === 0;
+  };
+
+  app.get('/', async (c) => {
+    if (await isUninitialized(c.get('db'))) {
+      return redirectTo('/setup');
+    }
+    return c.env.ASSETS ? redirectTo('/web/') : c.json({ service: 'airfin', status: 'ok' });
+  });
   app.on('HEAD', '/', (c) =>
-    c.env.ASSETS ? redirectToWeb() : new Response(null, { status: 200 }),
+    c.env.ASSETS ? redirectTo('/web/') : new Response(null, { status: 200 }),
   );
-  app.get('/web', () => redirectToWeb());
+  app.get('/web', async (c) => {
+    if (await isUninitialized(c.get('db'))) {
+      return redirectTo('/setup');
+    }
+    return redirectTo('/web/');
+  });
   app.on(['GET', 'HEAD'], '/web/', async (c) => {
+    if (c.req.method === 'GET' && (await isUninitialized(c.get('db')))) {
+      return redirectTo('/setup');
+    }
     if (!c.env.ASSETS) {
       return c.json({ error: 'Jellyfin Web assets not bundled. Run `pnpm web:sync`.' }, 404);
     }

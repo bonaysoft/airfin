@@ -4,7 +4,9 @@ import type {
   StorageChange,
   StorageChangesResult,
   StorageFile,
+  StorageFolder,
   StorageProvider,
+  StorageTestResult,
 } from './types';
 
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
@@ -448,5 +450,62 @@ export class GoogleDriveProvider implements StorageProvider {
       throw new Error(`File ${remoteId} exceeds small file size limit (${MAX_SMALL_FILE_BYTES} bytes)`);
     }
     return new TextDecoder('utf-8').decode(buf);
+  }
+
+  public async testConnection(): Promise<StorageTestResult> {
+    try {
+      const about = await this.driveGet<{
+        user?: { emailAddress?: string; displayName?: string };
+      }>('/about?fields=user(emailAddress,displayName)');
+      return {
+        ok: true,
+        account:
+          about.user?.emailAddress ??
+          about.user?.displayName ??
+          this.auth.serviceAccountEmail ??
+          'Google Drive',
+      };
+    } catch (err) {
+      return { ok: false, error: (err as Error).message };
+    }
+  }
+
+  public async listFolders(parentId?: string): Promise<StorageFolder[]> {
+    if (!parentId || parentId === '__roots__') {
+      const roots: StorageFolder[] = [
+        { id: 'root', name: '我的云端硬盘 (My Drive)' },
+        { id: '__shared_with_me__', name: '与我共享的文件夹 (Shared with me)' },
+      ];
+      try {
+        const drivesData = await this.driveGet<{
+          drives?: Array<{ id: string; name: string }>;
+        }>('/drives?pageSize=100');
+        for (const d of drivesData.drives ?? []) {
+          roots.push({ id: d.id, name: `共享云端硬盘: ${d.name}`, isSharedDrive: true });
+        }
+      } catch {
+        // Drives list may fail on personal accounts without Shared Drives; ignore gracefully
+      }
+      return roots;
+    }
+
+    const q =
+      parentId === '__shared_with_me__'
+        ? encodeURIComponent(
+            `sharedWithMe = true and mimeType = '${FOLDER_MIME_TYPE}' and trashed = false`,
+          )
+        : encodeURIComponent(
+            `'${parentId}' in parents and mimeType = '${FOLDER_MIME_TYPE}' and trashed = false`,
+          );
+
+    const fields = encodeURIComponent('files(id,name)');
+    const data = await this.driveGet<DriveFilesListResponse>(
+      `/files?q=${q}&fields=${fields}&orderBy=name&pageSize=200&supportsAllDrives=true&includeItemsFromAllDrives=true`,
+    );
+
+    return (data.files ?? []).map((f) => ({
+      id: f.id,
+      name: f.name,
+    }));
   }
 }
