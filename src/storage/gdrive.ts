@@ -474,8 +474,9 @@ export class GoogleDriveProvider implements StorageProvider {
     if (!parentId || parentId === '__roots__') {
       const result: StorageFolder[] = [];
       const seen = new Set<string>();
+      const fields = encodeURIComponent('files(id,name)');
 
-      // 1. Shared Drives
+      // 1. Shared Drives (true top-level roots)
       try {
         const drivesData = await this.driveGet<{
           drives?: Array<{ id: string; name: string }>;
@@ -490,27 +491,40 @@ export class GoogleDriveProvider implements StorageProvider {
         // Personal accounts without Shared Drives may not support /drives
       }
 
-      // 2. Directly shared folders + top-level accessible folders (handles both My Drive shares
-      //    and folder-level shares inside Shared Drives for Service Accounts)
-      const q = encodeURIComponent(
-        `mimeType = '${FOLDER_MIME_TYPE}' and trashed = false`,
-      );
-      const fields = encodeURIComponent('files(id,name,parents)');
-      const data = await this.driveGet<DriveFilesListResponse>(
-        `/files?q=${q}&fields=${fields}&orderBy=name&pageSize=200&corpora=allDrives&supportsAllDrives=true&includeItemsFromAllDrives=true`,
-      );
-
-      const allFolders = data.files ?? [];
-      const accessibleIds = new Set<string>([...seen, ...allFolders.map((f) => f.id)]);
-
-      // Surface top-level folders whose parent is not already an accessible folder/drive
-      for (const f of allFolders) {
-        if (seen.has(f.id)) continue;
-        const parent = f.parents?.[0];
-        if (!parent || !accessibleIds.has(parent)) {
-          seen.add(f.id);
-          result.push({ id: f.id, name: f.name });
+      // 2. Directly shared folders only (sharedWithMe=true never returns nested subfolders)
+      try {
+        const qShared = encodeURIComponent(
+          `sharedWithMe = true and mimeType = '${FOLDER_MIME_TYPE}' and trashed = false`,
+        );
+        const sharedData = await this.driveGet<DriveFilesListResponse>(
+          `/files?q=${qShared}&fields=${fields}&orderBy=name&pageSize=200&corpora=allDrives&supportsAllDrives=true&includeItemsFromAllDrives=true`,
+        );
+        for (const f of sharedData.files ?? []) {
+          if (!seen.has(f.id)) {
+            seen.add(f.id);
+            result.push({ id: f.id, name: f.name });
+          }
         }
+      } catch {
+        // Ignore if query fails
+      }
+
+      // 3. Direct children of My Drive root (for OAuth2 or owned folders)
+      try {
+        const qRoot = encodeURIComponent(
+          `'root' in parents and mimeType = '${FOLDER_MIME_TYPE}' and trashed = false`,
+        );
+        const rootData = await this.driveGet<DriveFilesListResponse>(
+          `/files?q=${qRoot}&fields=${fields}&orderBy=name&pageSize=200&supportsAllDrives=true&includeItemsFromAllDrives=true`,
+        );
+        for (const f of rootData.files ?? []) {
+          if (!seen.has(f.id)) {
+            seen.add(f.id);
+            result.push({ id: f.id, name: f.name });
+          }
+        }
+      } catch {
+        // Ignore if query fails
       }
 
       return result;
