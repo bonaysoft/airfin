@@ -343,9 +343,14 @@ export function createJellyfinRoutes(): Hono<AppContext> {
   // Libraries & Browsing
   // =========================================================
 
-  app.get('/users/:userId/views', requireJellyfinAuth, async (c) => {
+  const resolveRequestUserId = (c: Context<AppContext>): string | null => {
     const currentUser = c.get('currentUser')!;
-    const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
+    const reqId = c.req.param('userId') || c.req.query('userId') || c.req.query('UserId') || currentUser.id;
+    return resolveTargetUserId(currentUser, reqId);
+  };
+
+  const handleGetViews = async (c: Context<AppContext>) => {
+    const targetId = resolveRequestUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const db = c.get('db');
@@ -364,12 +369,14 @@ export function createJellyfinRoutes(): Hono<AppContext> {
       TotalRecordCount: items.length,
       StartIndex: 0,
     });
-  });
+  };
 
-  // Must be registered BEFORE /users/:userId/items/:itemId
-  app.get('/users/:userId/items/latest', requireJellyfinAuth, async (c) => {
-    const currentUser = c.get('currentUser')!;
-    const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
+  app.get('/users/:userId/views', requireJellyfinAuth, handleGetViews);
+  app.get('/userviews', requireJellyfinAuth, handleGetViews);
+
+  // Must be registered BEFORE /users/:userId/items/:itemId and /items/:itemId
+  const handleGetLatest = async (c: Context<AppContext>) => {
+    const targetId = resolveRequestUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const db = c.get('db');
@@ -419,12 +426,14 @@ export function createJellyfinRoutes(): Hono<AppContext> {
         }),
       ),
     );
-  });
+  };
+
+  app.get('/users/:userId/items/latest', requireJellyfinAuth, handleGetLatest);
+  app.get('/items/latest', requireJellyfinAuth, handleGetLatest);
 
   // Must be registered BEFORE /users/:userId/items/:itemId
-  app.get('/users/:userId/items/resume', requireJellyfinAuth, async (c) => {
-    const currentUser = c.get('currentUser')!;
-    const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
+  const handleGetResume = async (c: Context<AppContext>) => {
+    const targetId = resolveRequestUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const db = c.get('db');
@@ -489,11 +498,13 @@ export function createJellyfinRoutes(): Hono<AppContext> {
       TotalRecordCount: filtered.length,
       StartIndex: startIndex,
     });
-  });
+  };
 
-  app.get('/users/:userId/items', requireJellyfinAuth, async (c) => {
-    const currentUser = c.get('currentUser')!;
-    const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
+  app.get('/users/:userId/items/resume', requireJellyfinAuth, handleGetResume);
+  app.get('/useritems/resume', requireJellyfinAuth, handleGetResume);
+
+  const handleGetItems = async (c: Context<AppContext>) => {
+    const targetId = resolveRequestUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const db = c.get('db');
@@ -632,11 +643,62 @@ export function createJellyfinRoutes(): Hono<AppContext> {
       TotalRecordCount: total,
       StartIndex: startIndex,
     });
+  };
+
+  app.get('/users/:userId/items', requireJellyfinAuth, handleGetItems);
+  app.get('/items', requireJellyfinAuth, handleGetItems);
+
+  app.get('/items/counts', requireJellyfinAuth, async (c) => {
+    const currentUser = c.get('currentUser')!;
+    const db = c.get('db');
+    const permittedLibs = await getPermittedLibraryIds(db, currentUser);
+    if (permittedLibs.length === 0) {
+      return c.json({
+        MovieCount: 0,
+        SeriesCount: 0,
+        EpisodeCount: 0,
+        ArtistCount: 0,
+        ProgramCount: 0,
+        TrailerCount: 0,
+        SongCount: 0,
+        AlbumCount: 0,
+        MusicVideoCount: 0,
+        BoxSetCount: 0,
+        BookCount: 0,
+        ItemCount: 0,
+      });
+    }
+    const allItems = await db
+      .select({ type: mediaItems.type })
+      .from(mediaItems)
+      .where(inArray(mediaItems.libraryId, permittedLibs));
+
+    let movieCount = 0;
+    let seriesCount = 0;
+    let episodeCount = 0;
+    for (const row of allItems) {
+      if (row.type === 'Movie') movieCount++;
+      else if (row.type === 'Series') seriesCount++;
+      else if (row.type === 'Episode') episodeCount++;
+    }
+    return c.json({
+      MovieCount: movieCount,
+      SeriesCount: seriesCount,
+      EpisodeCount: episodeCount,
+      ArtistCount: 0,
+      ProgramCount: 0,
+      TrailerCount: 0,
+      SongCount: 0,
+      AlbumCount: 0,
+      MusicVideoCount: 0,
+      BoxSetCount: 0,
+      BookCount: 0,
+      ItemCount: allItems.length,
+    });
   });
 
-  app.get('/users/:userId/items/:itemId', requireJellyfinAuth, async (c) => {
-    const currentUser = c.get('currentUser')!;
-    const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
+  const handleGetItemDetail = async (c: Context<AppContext>) => {
+    const targetId = resolveRequestUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const db = c.get('db');
@@ -644,6 +706,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     if (!targetUser) return c.json({ error: 'User not found' }, 404);
 
     const itemId = c.req.param('itemId');
+    if (!itemId) return c.json({ error: 'Item not found' }, 404);
 
     // Check if itemId is a library (CollectionFolder)
     const [lib] = await db.select().from(libraries).where(eq(libraries.id, itemId)).limit(1);
@@ -682,7 +745,10 @@ export function createJellyfinRoutes(): Hono<AppContext> {
         token: c.get('authToken'),
       }),
     );
-  });
+  };
+
+  app.get('/users/:userId/items/:itemId', requireJellyfinAuth, handleGetItemDetail);
+  app.get('/items/:itemId', requireJellyfinAuth, handleGetItemDetail);
 
   // =========================================================
   // Shows: NextUp, Seasons, Episodes
@@ -931,6 +997,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
   const handleImageRedirect = async (c: Context<AppContext>) => {
     const itemId = c.req.param('itemId');
     if (!itemId) return c.json({ error: 'Item not found' }, 404);
+    if (!itemId) return c.json({ error: 'Item not found' }, 404);
     const imageType = (c.req.param('imageType') || 'Primary').toLowerCase();
     const maxWidth = Number(c.req.query('maxWidth') || c.req.query('width') || 0);
 
@@ -979,6 +1046,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     const currentUser = c.get('currentUser')!;
     const itemId = c.req.param('itemId');
     if (!itemId) return c.json({ error: 'Item not found' }, 404);
+    if (!itemId) return c.json({ error: 'Item not found' }, 404);
     const db = c.get('db');
 
     const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
@@ -1004,6 +1072,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
   const handleVideoStreamRedirect = async (c: Context<AppContext>) => {
     const currentUser = c.get('currentUser')!;
     const itemId = c.req.param('itemId');
+    if (!itemId) return c.json({ error: 'Item not found' }, 404);
     if (!itemId) return c.json({ error: 'Item not found' }, 404);
     const mediaSourceId = c.req.query('MediaSourceId') || c.req.query('mediaSourceId');
     const db = c.get('db');
@@ -1095,6 +1164,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     async (c) => {
       const currentUser = c.get('currentUser')!;
       const itemId = c.req.param('itemId');
+    if (!itemId) return c.json({ error: 'Item not found' }, 404);
       const sourceId = c.req.param('sourceId');
       const indexParam = Number(c.req.param('index'));
       const streamFormat = c.req.param('streamFormat');
@@ -1261,6 +1331,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const itemId = c.req.param('itemId');
+    if (!itemId) return c.json({ error: 'Item not found' }, 404);
     const db = c.get('db');
     const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
     if (!item) return c.json({ error: 'Item not found' }, 404);
@@ -1312,6 +1383,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const itemId = c.req.param('itemId');
+    if (!itemId) return c.json({ error: 'Item not found' }, 404);
     const db = c.get('db');
     const now = new Date().toISOString();
 
@@ -1340,6 +1412,30 @@ export function createJellyfinRoutes(): Hono<AppContext> {
       Key: itemId,
     });
   });
+
+  // =========================================================
+  // Jellyfin 10.10+ / 12.x Auxiliary Endpoints
+  // (Required by jellyfin-web & Jellyfin Desktop)
+  // =========================================================
+
+  app.get('/syncplay/list', requireJellyfinAuth, (c) => c.json([]));
+  app.get('/sessions', requireJellyfinAuth, (c) => c.json([]));
+  app.get('/scheduledtasks', requireJellyfinAuth, (c) => c.json([]));
+  app.get('/system/activitylog/entries', requireJellyfinAuth, (c) =>
+    c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 }),
+  );
+  app.get('/system/info/storage', requireJellyfinAuth, (c) => c.json({}));
+  app.get('/mediasegments/:itemId', requireJellyfinAuth, (c) =>
+    c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 }),
+  );
+  app.get('/localization/options', (c) =>
+    c.json([
+      { Name: 'Chinese Simplified', Value: 'zh-cn' },
+      { Name: 'English (United States)', Value: 'en-us' },
+    ]),
+  );
+  app.get('/branding/css', (c) => c.text('', 200, { 'Content-Type': 'text/css; charset=utf-8' }));
+  app.get('/system/endpoint', (c) => c.json({ IsLocal: true, IsInNetwork: true }));
 
   return app;
 }

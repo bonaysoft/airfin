@@ -88,6 +88,8 @@ export function createApp(options?: CreateAppOptions): Hono<AppContext> {
     }
     return c.env.ASSETS.fetch(c.req.raw);
   });
+  app.get('/web/ConfigurationPages', (c) => c.json([]));
+  app.get('/web/configurationpages', (c) => c.json([]));
   app.on(['GET', 'HEAD'], '/web/*', async (c) => {
     if (!c.env.ASSETS) {
       return c.json({ error: 'Jellyfin Web assets not bundled. Run `pnpm web:sync`.' }, 404);
