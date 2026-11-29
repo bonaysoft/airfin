@@ -229,6 +229,16 @@ export class SyncEngine {
       .where(eq(syncState.storageId, storageId))
       .limit(1);
 
+    // Concurrency guard: skip if another sync for this storage is already running (< 5 min old)
+    if (existingState?.status === 'syncing') {
+      const elapsedMs = Date.now() - Date.parse(existingState.updatedAt);
+      if (Number.isFinite(elapsedMs) && elapsedMs < 5 * 60_000) {
+        result.cursor = existingState.cursor;
+        result.errors.push('Sync already in progress for this storage; skipped concurrent run');
+        return result;
+      }
+    }
+
     let cursor = fullResync ? null : (existingState?.cursor ?? null);
 
     await this.upsertSyncState(storageId, {
@@ -467,18 +477,31 @@ export class SyncEngine {
       outcome = 'updated';
     } else {
       mediaFileId = generateId();
-      await this.db.insert(mediaFiles).values({
-        id: mediaFileId,
-        mediaItemId,
-        storageId: library.storageId,
-        remoteId: file.remoteId,
-        remotePath: file.path,
-        fileName: file.name,
-        size: file.size,
-        container: parsed.container,
-        createdAt: now,
-        updatedAt: now,
-      });
+      await this.db
+        .insert(mediaFiles)
+        .values({
+          id: mediaFileId,
+          mediaItemId,
+          storageId: library.storageId,
+          remoteId: file.remoteId,
+          remotePath: file.path,
+          fileName: file.name,
+          size: file.size,
+          container: parsed.container,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: [mediaFiles.storageId, mediaFiles.remoteId],
+          set: {
+            mediaItemId,
+            remotePath: file.path,
+            fileName: file.name,
+            size: file.size,
+            container: parsed.container,
+            updatedAt: now,
+          },
+        });
       outcome = 'added';
     }
 
@@ -537,6 +560,20 @@ export class SyncEngine {
         )
         .limit(1);
       existing = rows[0];
+    }
+    if (!existing) {
+      const candidateSort = makeSortTitle(hint?.title ?? meta?.title ?? parsed.title);
+      const rows = await this.db
+        .select()
+        .from(mediaItems)
+        .where(
+          and(
+            eq(mediaItems.libraryId, library.id),
+            eq(mediaItems.type, 'Movie'),
+            eq(mediaItems.sortTitle, candidateSort),
+          ),
+        );
+      existing = rows.find((r) => !parsed.year || !r.year || r.year === parsed.year);
     }
 
     const title = hint?.title ?? meta?.title ?? existing?.title ?? parsed.title;
