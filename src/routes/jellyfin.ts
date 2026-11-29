@@ -5,6 +5,7 @@ import {
   mediaFiles,
   mediaItems,
   mediaSubtitles,
+  syncState,
   userPlayback,
   userSessions,
   users,
@@ -1981,7 +1982,61 @@ export function createJellyfinRoutes(): Hono<AppContext> {
   // =========================================================
 
   app.get('/syncplay/list', requireJellyfinAuth, (c) => c.json([]));
-  app.get('/scheduledtasks', requireJellyfinAuth, (c) => c.json([]));
+  app.get('/scheduledtasks', requireJellyfinAuth, async (c) => {
+    const states = await c.get('db').select().from(syncState);
+    const isSyncing = states.some((s) => s.status === 'syncing');
+    const hasError = states.some((s) => s.status === 'error');
+    const latestSync = states
+      .map((s) => s.lastSyncedAt)
+      .filter((t): t is string => Boolean(t))
+      .sort()
+      .pop();
+
+    return c.json([
+      {
+        Name: 'Scan Media Library',
+        State: isSyncing ? 'Running' : 'Idle',
+        CurrentProgressPercentage: isSyncing ? 50 : 0,
+        Id: 'airfin-refresh-library',
+        Key: 'RefreshLibrary',
+        Category: 'Library',
+        Description: 'Scans cloud storage changes and updates the Airfin media library.',
+        IsHidden: false,
+        Triggers: [{ Type: 'IntervalTrigger', IntervalTicks: 15 * 60 * 10_000_000 }],
+        ...(latestSync
+          ? {
+              LastExecutionResult: {
+                StartTimeUtc: latestSync,
+                EndTimeUtc: latestSync,
+                Status: hasError ? 'Failed' : 'Completed',
+                Name: 'Scan Media Library',
+                Key: 'RefreshLibrary',
+                Id: 'airfin-refresh-library',
+              },
+            }
+          : {}),
+      },
+    ]);
+  });
+
+  app.post('/scheduledtasks/running/:taskId', requireJellyfinAuth, async (c) => {
+    if (!requireAdminUser(c)) return c.json({ error: 'Forbidden' }, 403);
+    const engine = c.get('syncEngine');
+    const runner = engine.syncStorages().catch((err) => {
+      console.error('[Airfin ScheduledTask Error]', err);
+    });
+    if (c.executionCtx?.waitUntil) {
+      c.executionCtx.waitUntil(runner);
+    } else {
+      await runner;
+    }
+    return c.body(null, 204);
+  });
+
+  app.delete('/scheduledtasks/running/:taskId', requireJellyfinAuth, (c) => {
+    if (!requireAdminUser(c)) return c.json({ error: 'Forbidden' }, 403);
+    return c.body(null, 204);
+  });
   app.get('/plugins', requireJellyfinAuth, (c) => c.json([]));
   app.get('/packages', requireJellyfinAuth, (c) => c.json([]));
   app.get('/system/logs', requireJellyfinAuth, (c) => c.json([]));
