@@ -22,6 +22,13 @@
       "when": 1795986196753,
       "tag": "0002_dark_blade",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1795986426892,
+      "tag": "0003_melted_princess_powerful",
+      "breakpoints": true
     }
   ]
 }

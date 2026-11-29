@@ -7,7 +7,11 @@ import type {
   UserRow,
 } from '../db';
 
-export function formatUserDto(user: UserRow, serverId: string) {
+export function formatUserDto(
+  user: UserRow,
+  serverId: string,
+  configOverride?: Record<string, unknown> | null,
+) {
   return {
     Name: user.username,
     ServerId: serverId,
@@ -35,6 +39,7 @@ export function formatUserDto(user: UserRow, serverId: string) {
       RememberAudioSelections: true,
       RememberSubtitleSelections: true,
       EnableNextEpisodeAutoPlay: true,
+      ...(configOverride ?? {}),
     },
   };
 }

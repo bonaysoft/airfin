@@ -2,6 +2,8 @@ import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 import {
   apiKeys,
+  customListItems,
+  customLists,
   libraries,
   mediaFiles,
   mediaItems,
@@ -34,6 +36,13 @@ import {
 import { buildTmdbImageUrl } from '../media/tmdb';
 import type { AppContext } from '../types/context';
 import { generateId, generateToken, hashPassword, verifyPassword } from '../utils/crypto';
+import {
+  decodeGenreId,
+  decodePersonId,
+  formatCustomListDto,
+  loadUserConfigOverride,
+  registerJellyfinExtraRoutes,
+} from './jellyfin-extras';
 
 const AUTO_PLAYED_THRESHOLD = 0.9;
 
@@ -243,26 +252,6 @@ export function createJellyfinRoutes(): Hono<AppContext> {
 
   app.get('/quickconnect/enabled', (c) => c.json(false));
 
-  app.get('/displaypreferences/usersettings', requireJellyfinAuth, (c) => {
-    const client = c.req.query('client') || c.req.query('Client') || 'emby';
-    return c.json({
-      Id: 'usersettings',
-      SortBy: 'SortName',
-      RememberIndexing: false,
-      PrimaryImageHeight: 250,
-      PrimaryImageWidth: 250,
-      CustomPrefs: {},
-      ScrollDirection: 'Horizontal',
-      ShowBackdrop: true,
-      RememberSorting: false,
-      SortOrder: 'Ascending',
-      ShowSidebar: false,
-      Client: client,
-    });
-  });
-
-  app.post('/displaypreferences/usersettings', requireJellyfinAuth, (c) => c.body(null, 204));
-
   app.post('/sessions/capabilities/full', requireJellyfinAuth, (c) => c.body(null, 204));
 
   // =========================================================
@@ -311,8 +300,9 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     });
 
     const serverId = c.env.SERVER_ID || 'airfin-server-0001';
+    const configOverride = await loadUserConfigOverride(db, user.id);
     return c.json({
-      User: formatUserDto(user, serverId),
+      User: formatUserDto(user, serverId, configOverride),
       SessionInfo: {
         Id: token.slice(0, 16),
         UserId: user.id,
@@ -329,9 +319,10 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     });
   });
 
-  app.get('/users/me', requireJellyfinAuth, (c) => {
+  app.get('/users/me', requireJellyfinAuth, async (c) => {
     const user = c.get('currentUser')!;
-    return c.json(formatUserDto(user, c.env.SERVER_ID || 'airfin-server-0001'));
+    const configOverride = await loadUserConfigOverride(c.get('db'), user.id);
+    return c.json(formatUserDto(user, c.env.SERVER_ID || 'airfin-server-0001', configOverride));
   });
 
   app.get('/users/:userId', requireJellyfinAuth, async (c) => {
@@ -343,7 +334,8 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     const [user] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
     if (!user) return c.json({ error: 'User not found' }, 404);
 
-    return c.json(formatUserDto(user, c.env.SERVER_ID || 'airfin-server-0001'));
+    const configOverride = await loadUserConfigOverride(db, user.id);
+    return c.json(formatUserDto(user, c.env.SERVER_ID || 'airfin-server-0001', configOverride));
   });
 
   // =========================================================
@@ -625,6 +617,80 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     const sortBy = (c.req.query('SortBy') || c.req.query('sortBy') || 'SortName').toLowerCase();
     const sortOrder = (c.req.query('SortOrder') || c.req.query('sortOrder') || 'Ascending').toLowerCase();
 
+    // Handle BoxSet / Playlist queries from custom_lists
+    if (
+      includeItemTypes.length > 0 &&
+      includeItemTypes.every((t) => t === 'BoxSet' || t === 'Playlist')
+    ) {
+      const lists = await db
+        .select()
+        .from(customLists)
+        .where(inArray(customLists.kind, includeItemTypes))
+        .orderBy(desc(customLists.createdAt));
+
+      const visibleLists = lists.filter(
+        (l) => l.kind === 'BoxSet' || l.ownerUserId === targetId || !l.ownerUserId,
+      );
+      const filteredLists = searchTerm
+        ? visibleLists.filter((l) => l.name.toLowerCase().includes(searchTerm))
+        : visibleLists;
+
+      const listIds = filteredLists.map((l) => l.id);
+      const countMap = new Map<string, number>();
+      for (const chunk of chunkArray(listIds, D1_IN_CHUNK_SIZE)) {
+        const entries = await db
+          .select({ listId: customListItems.listId })
+          .from(customListItems)
+          .where(inArray(customListItems.listId, chunk));
+        for (const e of entries) {
+          countMap.set(e.listId, (countMap.get(e.listId) ?? 0) + 1);
+        }
+      }
+
+      const pagedLists = filteredLists.slice(startIndex, startIndex + limit);
+      const serverId = c.env.SERVER_ID || 'airfin-server-0001';
+      return c.json({
+        Items: pagedLists.map((l) => formatCustomListDto(l, serverId, countMap.get(l.id) ?? 0)),
+        TotalRecordCount: filteredLists.length,
+        StartIndex: startIndex,
+      });
+    }
+
+    // Handle ParentId pointing to a custom Playlist or Collection (BoxSet)
+    if (parentId) {
+      const [customList] = await db
+        .select()
+        .from(customLists)
+        .where(eq(customLists.id, parentId))
+        .limit(1);
+      if (customList) {
+        const entries = await db
+          .select({ entry: customListItems, item: mediaItems })
+          .from(customListItems)
+          .innerJoin(mediaItems, eq(customListItems.itemId, mediaItems.id))
+          .where(eq(customListItems.listId, customList.id))
+          .orderBy(asc(customListItems.position));
+
+        const visible = entries.filter((e) => permittedLibs.includes(e.item.libraryId));
+        const pagedEntries = visible.slice(startIndex, startIndex + limit);
+        const pbMap = await loadPlaybackMap(
+          db,
+          targetId,
+          pagedEntries.map((e) => e.item.id),
+        );
+        const serverId = c.env.SERVER_ID || 'airfin-server-0001';
+        const token = c.get('authToken');
+        return c.json({
+          Items: pagedEntries.map(({ entry, item }) => ({
+            ...formatBaseItemDto({ item, serverId, playback: pbMap.get(item.id), token }),
+            ...(customList.kind === 'Playlist' ? { PlaylistItemId: entry.id } : {}),
+          })),
+          TotalRecordCount: visible.length,
+          StartIndex: startIndex,
+        });
+      }
+    }
+
     let rows = await db
       .select()
       .from(mediaItems)
@@ -671,18 +737,45 @@ export function createJellyfinRoutes(): Hono<AppContext> {
       .flatMap((s) => s.split(','))
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean);
+    const genreIdsParam = (c.req.query('GenreIds') || c.req.query('genreIds') || '')
+      .split(',')
+      .map((s) => decodeGenreId(s.trim()))
+      .filter((g): g is string => Boolean(g));
+    const allGenresFilter = [...genresParam, ...genreIdsParam];
+
+    const personParam = (c.req.query('Person') || c.req.query('person') || '').trim().toLowerCase();
+    const personIdsParam = (c.req.query('PersonIds') || c.req.query('personIds') || '')
+      .split(',')
+      .map((s) => decodePersonId(s.trim()))
+      .filter((p): p is string => Boolean(p));
+    const allPersonsFilter = [...(personParam ? [personParam] : []), ...personIdsParam];
+
     const yearsParam = (c.req.query('Years') || c.req.query('years') || '')
       .split(',')
       .map((s) => Number(s.trim()))
       .filter((n) => Number.isFinite(n) && n > 0);
     const isFavoriteParam = (c.req.query('IsFavorite') || c.req.query('isFavorite') || '').toLowerCase();
 
-    if (genresParam.length > 0) {
+    if (allGenresFilter.length > 0) {
       rows = rows.filter((r) => {
         if (!r.genresJson) return false;
         try {
           const itemGenres = (JSON.parse(r.genresJson) as string[]).map((g) => g.toLowerCase());
-          return genresParam.some((g) => itemGenres.includes(g));
+          return allGenresFilter.some((g) => itemGenres.includes(g));
+        } catch {
+          return false;
+        }
+      });
+    }
+
+    if (allPersonsFilter.length > 0) {
+      rows = rows.filter((r) => {
+        if (!r.peopleJson) return false;
+        try {
+          const itemPeople = (
+            JSON.parse(r.peopleJson) as Array<{ Name?: string; name?: string }>
+          ).map((p) => (p.Name ?? p.name ?? '').toLowerCase());
+          return allPersonsFilter.some((p) => itemPeople.includes(p));
         } catch {
           return false;
         }
@@ -878,6 +971,42 @@ export function createJellyfinRoutes(): Hono<AppContext> {
       return c.json(formatLibraryViewDto(lib, c.env.SERVER_ID || 'airfin-server-0001'));
     }
 
+    // Check if itemId is a custom Playlist or Collection (BoxSet)
+    const [customList] = await db
+      .select()
+      .from(customLists)
+      .where(eq(customLists.id, itemId))
+      .limit(1);
+    if (customList) {
+      const entries = await db
+        .select({ id: customListItems.id })
+        .from(customListItems)
+        .where(eq(customListItems.listId, customList.id));
+      return c.json(
+        formatCustomListDto(customList, c.env.SERVER_ID || 'airfin-server-0001', entries.length),
+      );
+    }
+
+    // Check if itemId is a synthetic Genre or Person ID
+    const decodedGenre = decodeGenreId(itemId);
+    if (decodedGenre) {
+      return c.json({
+        Name: decodedGenre,
+        ServerId: c.env.SERVER_ID || 'airfin-server-0001',
+        Id: itemId,
+        Type: 'Genre',
+      });
+    }
+    const decodedPerson = decodePersonId(itemId);
+    if (decodedPerson) {
+      return c.json({
+        Name: decodedPerson,
+        ServerId: c.env.SERVER_ID || 'airfin-server-0001',
+        Id: itemId,
+        Type: 'Person',
+      });
+    }
+
     const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
     if (!item) return c.json({ error: 'Item not found' }, 404);
     if (!canAccessLibrary(targetUser, item.libraryId)) return c.json({ error: 'Forbidden' }, 403);
@@ -909,6 +1038,10 @@ export function createJellyfinRoutes(): Hono<AppContext> {
       }),
     );
   };
+
+  // Register Preferences, Genres, Persons, Suggestions, Playlists & Collections
+  // (before /items/:itemId so /items/suggestions is matched first)
+  registerJellyfinExtraRoutes(app);
 
   app.get('/users/:userId/items/:itemId', requireJellyfinAuth, handleGetItemDetail);
   app.get('/items/:itemId', requireJellyfinAuth, handleGetItemDetail);
@@ -978,9 +1111,22 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     }),
   );
 
-  app.get('/items/:itemId/collections', requireJellyfinAuth, (c) =>
-    c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 }),
-  );
+  app.get('/items/:itemId/collections', requireJellyfinAuth, async (c) => {
+    const itemId = c.req.param('itemId');
+    if (!itemId) return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
+    const db = c.get('db');
+    const rows = await db
+      .select({ list: customLists })
+      .from(customListItems)
+      .innerJoin(customLists, eq(customListItems.listId, customLists.id))
+      .where(and(eq(customListItems.itemId, itemId), eq(customLists.kind, 'BoxSet')));
+    const serverId = c.env.SERVER_ID || 'airfin-server-0001';
+    return c.json({
+      Items: rows.map((r) => formatCustomListDto(r.list, serverId)),
+      TotalRecordCount: rows.length,
+      StartIndex: 0,
+    });
+  });
 
   // =========================================================
   // Shows: NextUp, Seasons, Episodes
@@ -2303,9 +2449,7 @@ export function createJellyfinRoutes(): Hono<AppContext> {
   const emptyPaged = (c: Context<AppContext>) =>
     c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
   app.get('/artists', requireJellyfinAuth, emptyPaged);
-  app.get('/persons', requireJellyfinAuth, emptyPaged);
   app.get('/studios', requireJellyfinAuth, emptyPaged);
-  app.get('/genres', requireJellyfinAuth, emptyPaged);
   app.get('/livetv/programs', requireJellyfinAuth, emptyPaged);
 
   app.get('/playback/bitratetest', requireJellyfinAuth, (c) => {

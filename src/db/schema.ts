@@ -180,6 +180,52 @@ export const apiKeys = sqliteTable('api_keys', {
   createdAt: text('created_at').notNull(),
 });
 
+export const userPreferences = sqliteTable(
+  'user_preferences',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    prefKey: text('pref_key').notNull(), // e.g. 'display:usersettings' or 'config'
+    dataJson: text('data_json').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.prefKey] })],
+);
+
+export const customLists = sqliteTable(
+  'custom_lists',
+  {
+    id: text('id').primaryKey(),
+    kind: text('kind').notNull(), // 'Playlist' | 'BoxSet'
+    ownerUserId: text('owner_user_id').references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    overview: text('overview'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [index('idx_custom_lists_kind').on(table.kind)],
+);
+
+export const customListItems = sqliteTable(
+  'custom_list_items',
+  {
+    id: text('id').primaryKey(), // EntryId used by Jellyfin PlaylistItemId
+    listId: text('list_id')
+      .notNull()
+      .references(() => customLists.id, { onDelete: 'cascade' }),
+    itemId: text('item_id')
+      .notNull()
+      .references(() => mediaItems.id, { onDelete: 'cascade' }),
+    position: integer('position').notNull().default(0),
+    addedAt: text('added_at').notNull(),
+  },
+  (table) => [
+    index('idx_custom_list_items_list').on(table.listId),
+    index('idx_custom_list_items_item').on(table.itemId),
+  ],
+);
+
 export type UserRow = typeof users.$inferSelect;
 export type LibraryRow = typeof libraries.$inferSelect;
 export type MediaItemRow = typeof mediaItems.$inferSelect;
@@ -188,3 +234,4 @@ export type MediaSubtitleRow = typeof mediaSubtitles.$inferSelect;
 export type UserPlaybackRow = typeof userPlayback.$inferSelect;
 export type SyncStateRow = typeof syncState.$inferSelect;
 export type ApiKeyRow = typeof apiKeys.$inferSelect;
+export type CustomListRow = typeof customLists.$inferSelect;
