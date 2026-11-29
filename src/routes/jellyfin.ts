@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 import {
+  apiKeys,
   libraries,
   mediaFiles,
   mediaItems,
@@ -2044,9 +2045,51 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     c.json([{ Name: 'Airfin', Id: 'Airfin.AuthProvider' }]),
   );
   app.get('/auth/passwordresetproviders', requireJellyfinAuth, (c) => c.json([]));
-  app.get('/auth/keys', requireJellyfinAuth, (c) =>
-    c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 }),
-  );
+  app.get('/auth/keys', requireJellyfinAuth, async (c) => {
+    if (!requireAdminUser(c)) return c.json({ error: 'Forbidden' }, 403);
+    const rows = await c.get('db').select().from(apiKeys).orderBy(desc(apiKeys.createdAt));
+    const items = rows.map((k) => ({
+      AccessToken: k.token,
+      AppName: k.appName,
+      DateCreated: k.createdAt,
+      DateLastActivity: k.createdAt,
+      DeviceId: k.token.slice(0, 16),
+      DeviceName: k.appName,
+      IsActive: true,
+    }));
+    return c.json({
+      Items: items,
+      TotalRecordCount: items.length,
+      StartIndex: 0,
+    });
+  });
+
+  app.post('/auth/keys', requireJellyfinAuth, async (c) => {
+    if (!requireAdminUser(c)) return c.json({ error: 'Forbidden' }, 403);
+    const body = (await c.req.json().catch(() => ({}))) as { App?: string; app?: string };
+    const appName = (c.req.query('app') || c.req.query('App') || body.App || body.app || '').trim();
+    if (!appName) return c.json({ error: 'App name is required' }, 400);
+
+    const token = generateId();
+    const now = new Date().toISOString();
+    await c.get('db').insert(apiKeys).values({
+      token,
+      appName,
+      createdAt: now,
+    });
+    return c.body(null, 204);
+  });
+
+  const handleRevokeApiKey = async (c: Context<AppContext>) => {
+    if (!requireAdminUser(c)) return c.json({ error: 'Forbidden' }, 403);
+    const key = c.req.param('key') || c.req.query('key') || c.req.query('Key');
+    if (!key) return c.json({ error: 'API key is required' }, 400);
+    await c.get('db').delete(apiKeys).where(eq(apiKeys.token, key));
+    return c.body(null, 204);
+  };
+
+  app.delete('/auth/keys/:key', requireJellyfinAuth, handleRevokeApiKey);
+  app.delete('/auth/keys', requireJellyfinAuth, handleRevokeApiKey);
   app.get('/channels', requireJellyfinAuth, (c) =>
     c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 }),
   );

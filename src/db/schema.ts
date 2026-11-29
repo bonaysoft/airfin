@@ -174,6 +174,12 @@ export const syncState = sqliteTable('sync_state', {
   updatedAt: text('updated_at').notNull(),
 });
 
+export const apiKeys = sqliteTable('api_keys', {
+  token: text('token').primaryKey(),
+  appName: text('app_name').notNull(),
+  createdAt: text('created_at').notNull(),
+});
+
 export type UserRow = typeof users.$inferSelect;
 export type LibraryRow = typeof libraries.$inferSelect;
 export type MediaItemRow = typeof mediaItems.$inferSelect;
@@ -181,3 +187,4 @@ export type MediaFileRow = typeof mediaFiles.$inferSelect;
 export type MediaSubtitleRow = typeof mediaSubtitles.$inferSelect;
 export type UserPlaybackRow = typeof userPlayback.$inferSelect;
 export type SyncStateRow = typeof syncState.$inferSelect;
+export type ApiKeyRow = typeof apiKeys.$inferSelect;

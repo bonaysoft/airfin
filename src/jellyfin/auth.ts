@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm';
 import type { Context, MiddlewareHandler } from 'hono';
-import { userSessions, users, type UserRow } from '../db';
+import { apiKeys, userSessions, users, type UserRow } from '../db';
 import type { AppContext, JellyfinClientInfo } from '../types/context';
 import { timingSafeEqual } from '../utils/crypto';
 
@@ -65,14 +65,34 @@ export const requireJellyfinAuth: MiddlewareHandler<AppContext> = async (c, next
     .limit(1);
 
   const hit = rows[0];
-  if (!hit) {
-    return c.json({ error: 'Invalid or expired token' }, 401);
+  if (hit) {
+    c.set('currentUser', hit.user);
+    c.set('authToken', token);
+    await next();
+    return;
   }
 
-  c.set('currentUser', hit.user);
-  c.set('authToken', token);
+  // Fallback: check Dashboard-issued API Keys
+  const [keyRow] = await db.select().from(apiKeys).where(eq(apiKeys.token, token)).limit(1);
+  if (keyRow) {
+    const [adminUser] = await db.select().from(users).where(eq(users.isAdmin, true)).limit(1);
+    const actingUser: UserRow = adminUser ?? {
+      id: 'api-key-admin',
+      username: keyRow.appName,
+      passwordHash: '',
+      passwordSalt: '',
+      isAdmin: true,
+      allowedLibraryIds: null,
+      createdAt: keyRow.createdAt,
+      updatedAt: keyRow.createdAt,
+    };
+    c.set('currentUser', actingUser);
+    c.set('authToken', token);
+    await next();
+    return;
+  }
 
-  await next();
+  return c.json({ error: 'Invalid or expired token' }, 401);
 };
 
 export const requireJellyfinOrAdminAuth: MiddlewareHandler<AppContext> = async (c, next) => {
