@@ -54,14 +54,14 @@ function createSqliteD1(sqlite: DatabaseSync): D1Database {
       },
       async raw<T = unknown[]>(options?: { columnNames?: boolean }): Promise<T[]> {
         const prepared = sqlite.prepare(sql);
-        const rows = prepared.all(...(boundValues as never[])) as Record<string, unknown>[];
+        prepared.setReturnArrays(true);
+        const rows = prepared.all(...(boundValues as never[])) as T[];
         if (rows.length === 0) return [];
-        const keys = Object.keys(rows[0]!);
-        const result = rows.map((r) => keys.map((k) => r[k])) as unknown as T[];
         if (options?.columnNames) {
-          return [keys as unknown as T, ...result];
+          const cols = prepared.columns().map((c) => c.name);
+          return [cols as unknown as T, ...rows];
         }
-        return result;
+        return rows;
       },
       async run(): Promise<D1Result> {
         const prepared = sqlite.prepare(sql);

@@ -17,6 +17,7 @@ import {
   subtitleMatchesVideo,
 } from '../media/parser';
 import type { TmdbClient } from '../media/tmdb';
+import type { PluginRegistry } from '../plugins';
 import type { StorageRegistry } from '../storage/registry';
 import type { StorageFile } from '../storage/types';
 import { generateId } from '../utils/crypto';
@@ -44,6 +45,7 @@ export class SyncEngine {
     private readonly db: AppDatabase,
     private readonly storageRegistry: StorageRegistry,
     private readonly tmdb: TmdbClient,
+    private readonly plugins?: PluginRegistry,
   ) {}
 
   public async handleEvent(event: AirfinEvent): Promise<{
@@ -134,6 +136,13 @@ export class SyncEngine {
     }
 
     const outcome = await this.upsertFile(targetLibrary, resolvedFile, event.hint);
+    if (outcome !== 'ignored' && this.plugins) {
+      await this.plugins.dispatchSyncCompleted(this.db, this.tmdb, {
+        added: outcome === 'added' ? 1 : 0,
+        updated: outcome === 'updated' ? 1 : 0,
+        deleted: 0,
+      });
+    }
     return {
       handled: 'media.upsert',
       added: outcome === 'added' ? 1 : 0,
@@ -152,6 +161,13 @@ export class SyncEngine {
       remoteId: event.remoteId,
       path: event.path ? normalizePath(event.path) : undefined,
     });
+    if (deleted > 0 && this.plugins) {
+      await this.plugins.dispatchSyncCompleted(this.db, this.tmdb, {
+        added: 0,
+        updated: 0,
+        deleted,
+      });
+    }
     return { handled: 'media.delete', added: 0, updated: 0, deleted };
   }
 
@@ -192,6 +208,13 @@ export class SyncEngine {
     const results: SyncResult[] = [];
     for (const [storageId, libs] of byStorage.entries()) {
       results.push(await this.syncOneStorage(storageId, libs, Boolean(options?.fullResync)));
+    }
+    if (results.length > 0 && this.plugins) {
+      await this.plugins.dispatchSyncCompleted(this.db, this.tmdb, {
+        added: results.reduce((s, r) => s + r.added, 0),
+        updated: results.reduce((s, r) => s + r.updated, 0),
+        deleted: results.reduce((s, r) => s + r.deleted, 0),
+      });
     }
     return results;
   }
@@ -586,6 +609,7 @@ export class SyncEngine {
       premiereDate:
         meta?.premiereDate ?? existing?.premiereDate ?? (parsed.year ? `${parsed.year}-01-01` : null),
       tmdbId: meta?.tmdbId ?? tmdbId ?? existing?.tmdbId ?? null,
+      tmdbCollectionId: meta?.collection?.id ?? existing?.tmdbCollectionId ?? null,
       imdbId: meta?.imdbId ?? existing?.imdbId ?? null,
       communityRating: meta?.communityRating ?? existing?.communityRating ?? null,
       genresJson: meta?.genres ? JSON.stringify(meta.genres) : (existing?.genresJson ?? null),
@@ -708,6 +732,7 @@ export class SyncEngine {
         year: seriesMeta?.year ?? parsed.seriesYear ?? null,
         premiereDate: seriesMeta?.premiereDate ?? (parsed.seriesYear ? `${parsed.seriesYear}-01-01` : null),
         tmdbId: seriesMeta?.tmdbId ?? tmdbId ?? null,
+        tmdbCollectionId: null,
         imdbId: null,
         communityRating: seriesMeta?.communityRating ?? null,
         genresJson: seriesMeta?.genres ? JSON.stringify(seriesMeta.genres) : null,
@@ -763,6 +788,7 @@ export class SyncEngine {
         year: seasonMeta?.premiereDate ? Number(seasonMeta.premiereDate.slice(0, 4)) : series.year,
         premiereDate: seasonMeta?.premiereDate ?? null,
         tmdbId: tmdbId ?? null,
+        tmdbCollectionId: null,
         imdbId: null,
         communityRating: null,
         genresJson: null,
@@ -851,6 +877,7 @@ export class SyncEngine {
       originalTitle: null,
       year: series.year,
       tmdbId: tmdbId ?? null,
+      tmdbCollectionId: null,
       imdbId: null,
       genresJson: series.genresJson,
       peopleJson: null,
@@ -978,6 +1005,7 @@ export class SyncEngine {
         tmdbId,
         ...(meta
           ? {
+              tmdbCollectionId: meta.collection?.id ?? null,
               imdbId: meta.imdbId ?? item.imdbId,
               title: meta.title,
               originalTitle: meta.originalTitle ?? null,
@@ -997,7 +1025,11 @@ export class SyncEngine {
         updatedAt: now,
       };
       await this.db.update(mediaItems).set(patch).where(eq(mediaItems.id, item.id));
-      return { ...item, ...patch };
+      const updatedMovie = { ...item, ...patch };
+      if (this.plugins) {
+        await this.plugins.dispatchItemUpserted(this.db, this.tmdb, updatedMovie);
+      }
+      return updatedMovie;
     }
 
     if (item.type === 'Series') {

@@ -1,7 +1,9 @@
 import { createApp } from './app';
 import { loadRuntimeSettings, loadStorageRegistry } from './config/runtime';
 import { createDb } from './db';
+import { syncAllLiveTv } from './livetv/service';
 import { TmdbClient } from './media/tmdb';
+import { createDefaultPluginRegistry } from './plugins';
 import { SyncEngine } from './sync/engine';
 import type { Env } from './types/env';
 
@@ -23,8 +25,10 @@ export default {
       language: settings.tmdbLanguage,
       kv: env.KV,
     });
-    const syncEngine = new SyncEngine(db, storageRegistry, tmdb);
+    const plugins = createDefaultPluginRegistry({ kv: env.KV });
+    const syncEngine = new SyncEngine(db, storageRegistry, tmdb, plugins);
     const results = await syncEngine.syncStorages();
-    console.log('[Airfin Cron Sync]', JSON.stringify(results));
+    const liveTvResults = await syncAllLiveTv(db);
+    console.log('[Airfin Cron Sync]', JSON.stringify({ results, liveTvResults }));
   },
 };

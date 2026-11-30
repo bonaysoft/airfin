@@ -1,8 +1,9 @@
-import { asc, eq } from 'drizzle-orm';
+import { asc, desc, eq } from 'drizzle-orm';
 import { Hono, type MiddlewareHandler } from 'hono';
 import { deleteSetting, maskSecret, upsertSetting } from '../config/runtime';
-import { libraries, storageConfigs, syncState, userSessions, users } from '../db';
+import { libraries, liveTvSources, playbackHistory, storageConfigs, syncState, userSessions, users } from '../db';
 import { extractJellyfinAuth } from '../jellyfin/auth';
+import { syncAllLiveTv } from '../livetv/service';
 import { GoogleDriveProvider } from '../storage/gdrive';
 import { MockStorageProvider } from '../storage/mock';
 import type { AppContext } from '../types/context';
@@ -812,6 +813,78 @@ export function createAdminRoutes(): Hono<AppContext> {
     if (!updated) return c.json({ error: 'Media item not found' }, 404);
 
     return c.json({ ok: true, item: updated });
+  });
+
+  // =========================================================
+  // Built-in Plugins API
+  // =========================================================
+
+  app.get('/api/admin/plugins', async (c) => {
+    const plugins = await c.get('plugins').listStates(c.get('db'));
+    return c.json({ plugins });
+  });
+
+  app.patch('/api/admin/plugins/:id', async (c) => {
+    const pluginId = c.req.param('id');
+    const body = (await c.req.json().catch(() => ({}))) as {
+      enabled?: boolean;
+      config?: Record<string, unknown>;
+    };
+    const updated = await c.get('plugins').updateState(c.get('db'), pluginId, {
+      enabled: body.enabled,
+      config: body.config,
+    });
+    if (!updated) return c.json({ error: 'Plugin not found' }, 404);
+    return c.json({ ok: true, plugin: updated });
+  });
+
+  app.post('/api/admin/plugins/:id/run', async (c) => {
+    const pluginId = c.req.param('id');
+    const body = (await c.req.json().catch(() => ({}))) as { backfill?: boolean };
+    const result = await c
+      .get('plugins')
+      .runPlugin(c.get('db'), c.get('tmdb'), pluginId, { backfill: body.backfill });
+    if (!result) return c.json({ error: 'Plugin not found' }, 404);
+    return c.json({ ok: true, result });
+  });
+
+  app.get('/api/admin/reports/playback', async (c) => {
+    const db = c.get('db');
+    const rows = await db
+      .select()
+      .from(playbackHistory)
+      .orderBy(desc(playbackHistory.stoppedAt));
+    const totalPlays = rows.length;
+    const completedPlays = rows.filter((r) => r.completed).length;
+    const totalMinutes = Math.round(rows.reduce((s, r) => s + r.playedSeconds, 0) / 60);
+
+    const byItem = new Map<string, { itemId: string; title: string; plays: number }>();
+    for (const r of rows) {
+      const cur = byItem.get(r.itemId) ?? { itemId: r.itemId, title: r.itemTitle, plays: 0 };
+      cur.plays += 1;
+      byItem.set(r.itemId, cur);
+    }
+    const topItems = Array.from(byItem.values())
+      .sort((a, b) => b.plays - a.plays)
+      .slice(0, 10);
+
+    return c.json({
+      totalPlays,
+      completedPlays,
+      totalMinutes,
+      topItems,
+      recent: rows.slice(0, 50),
+    });
+  });
+
+  app.get('/api/admin/livetv/sources', async (c) => {
+    const sources = await c.get('db').select().from(liveTvSources).orderBy(asc(liveTvSources.name));
+    return c.json({ sources });
+  });
+
+  app.post('/api/admin/livetv/sync', async (c) => {
+    const results = await syncAllLiveTv(c.get('db'), c.get('fetchFn'));
+    return c.json({ ok: true, results });
   });
 
   // =========================================================

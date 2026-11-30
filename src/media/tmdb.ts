@@ -20,6 +20,21 @@ export interface TmdbStudio {
   Id: string;
 }
 
+export interface TmdbCollectionSummary {
+  id: number;
+  name: string;
+  posterPath?: string;
+  backdropPath?: string;
+}
+
+export interface TmdbCollectionMetadata {
+  id: number;
+  name: string;
+  overview?: string;
+  posterPath?: string;
+  backdropPath?: string;
+}
+
 export interface TmdbMovieMetadata {
   tmdbId: number;
   imdbId?: string;
@@ -35,6 +50,7 @@ export interface TmdbMovieMetadata {
   posterPath?: string;
   backdropPath?: string;
   runtimeTicks?: number;
+  collection?: TmdbCollectionSummary;
 }
 
 export interface TmdbSeriesMetadata {
@@ -157,6 +173,12 @@ export class TmdbClient {
       backdrop_path?: string | null;
       genres?: Array<{ name: string }>;
       production_companies?: Array<{ id: number; name: string }>;
+      belongs_to_collection?: {
+        id: number;
+        name: string;
+        poster_path?: string | null;
+        backdrop_path?: string | null;
+      } | null;
       credits?: {
         cast?: Array<{ id: number; name: string; character?: string }>;
         crew?: Array<{ id: number; name: string; job?: string }>;
@@ -229,6 +251,45 @@ export class TmdbClient {
       posterPath: primary.poster_path || undefined,
       backdropPath: primary.backdrop_path || undefined,
       runtimeTicks: primary.runtime ? primary.runtime * TICKS_PER_MINUTE : undefined,
+      collection: primary.belongs_to_collection?.id
+        ? {
+            id: primary.belongs_to_collection.id,
+            name: primary.belongs_to_collection.name,
+            posterPath: primary.belongs_to_collection.poster_path || undefined,
+            backdropPath: primary.belongs_to_collection.backdrop_path || undefined,
+          }
+        : undefined,
+    };
+  }
+
+  public async getCollection(collectionId: number): Promise<TmdbCollectionMetadata | null> {
+    interface RawCollection {
+      id: number;
+      name?: string;
+      overview?: string;
+      poster_path?: string | null;
+      backdrop_path?: string | null;
+    }
+
+    const primary = await this.request<RawCollection>(`/collection/${collectionId}`, {
+      language: this.language,
+    });
+    if (!primary) return null;
+
+    let overview = primary.overview || undefined;
+    if (!overview && this.language !== 'en-US') {
+      const fallback = await this.request<RawCollection>(`/collection/${collectionId}`, {
+        language: 'en-US',
+      });
+      overview = fallback?.overview || undefined;
+    }
+
+    return {
+      id: primary.id,
+      name: primary.name || `Collection ${collectionId}`,
+      overview,
+      posterPath: primary.poster_path || undefined,
+      backdropPath: primary.backdrop_path || undefined,
     };
   }
 

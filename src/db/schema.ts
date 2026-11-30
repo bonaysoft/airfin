@@ -77,6 +77,7 @@ export const mediaItems = sqliteTable(
     runtimeTicks: integer('runtime_ticks'),
     dateAdded: text('date_added').notNull(),
     updatedAt: text('updated_at').notNull(),
+    tmdbCollectionId: integer('tmdb_collection_id'),
   },
   (table) => [
     index('idx_media_items_library_type').on(table.libraryId, table.type),
@@ -84,6 +85,7 @@ export const mediaItems = sqliteTable(
     index('idx_media_items_series').on(table.seriesId),
     index('idx_media_items_season').on(table.seasonId),
     index('idx_media_items_tmdb').on(table.libraryId, table.type, table.tmdbId),
+    index('idx_media_items_tmdb_collection').on(table.tmdbCollectionId),
   ],
 );
 
@@ -203,8 +205,15 @@ export const customLists = sqliteTable(
     overview: text('overview'),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
+    tmdbCollectionId: integer('tmdb_collection_id'),
+    posterPath: text('poster_path'),
+    backdropPath: text('backdrop_path'),
+    source: text('source').notNull().default('manual'), // 'manual' | 'tmdb'
   },
-  (table) => [index('idx_custom_lists_kind').on(table.kind)],
+  (table) => [
+    index('idx_custom_lists_kind').on(table.kind),
+    uniqueIndex('uq_custom_lists_tmdb_collection').on(table.tmdbCollectionId),
+  ],
 );
 
 export const customListItems = sqliteTable(
@@ -240,6 +249,91 @@ export const storageConfigs = sqliteTable('storage_configs', {
   createdAt: text('created_at').notNull(),
   updatedAt: text('updated_at').notNull(),
 });
+
+export const playbackHistory = sqliteTable(
+  'playback_history',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    itemId: text('item_id')
+      .notNull()
+      .references(() => mediaItems.id, { onDelete: 'cascade' }),
+    itemTitle: text('item_title').notNull(),
+    itemType: text('item_type').notNull(),
+    client: text('client'),
+    deviceName: text('device_name'),
+    playedSeconds: integer('played_seconds').notNull().default(0),
+    completed: integer('completed', { mode: 'boolean' }).notNull().default(false),
+    stoppedAt: text('stopped_at').notNull(),
+  },
+  (table) => [
+    index('idx_playback_history_user').on(table.userId),
+    index('idx_playback_history_stopped').on(table.stoppedAt),
+  ],
+);
+
+export const liveTvSources = sqliteTable('live_tv_sources', {
+  id: text('id').primaryKey(),
+  kind: text('kind').notNull(), // 'm3u' | 'xmltv'
+  name: text('name').notNull(),
+  url: text('url').notNull(),
+  userAgent: text('user_agent'),
+  enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+  lastSyncedAt: text('last_synced_at'),
+  lastError: text('last_error'),
+  createdAt: text('created_at').notNull(),
+  updatedAt: text('updated_at').notNull(),
+});
+
+export const liveTvChannels = sqliteTable(
+  'live_tv_channels',
+  {
+    id: text('id').primaryKey(),
+    sourceId: text('source_id')
+      .notNull()
+      .references(() => liveTvSources.id, { onDelete: 'cascade' }),
+    tvgId: text('tvg_id'),
+    number: text('number'),
+    name: text('name').notNull(),
+    groupName: text('group_name'),
+    logoUrl: text('logo_url'),
+    streamUrl: text('stream_url').notNull(),
+    sortOrder: integer('sort_order').notNull().default(0),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (table) => [
+    index('idx_live_tv_channels_source').on(table.sourceId),
+    index('idx_live_tv_channels_tvg').on(table.tvgId),
+  ],
+);
+
+export const liveTvPrograms = sqliteTable(
+  'live_tv_programs',
+  {
+    id: text('id').primaryKey(),
+    sourceId: text('source_id')
+      .notNull()
+      .references(() => liveTvSources.id, { onDelete: 'cascade' }),
+    channelTvgId: text('channel_tvg_id').notNull(),
+    title: text('title').notNull(),
+    overview: text('overview'),
+    startDate: text('start_date').notNull(),
+    endDate: text('end_date').notNull(),
+    category: text('category'),
+    iconUrl: text('icon_url'),
+  },
+  (table) => [
+    index('idx_live_tv_programs_source').on(table.sourceId),
+    index('idx_live_tv_programs_channel_time').on(table.channelTvgId, table.startDate, table.endDate),
+  ],
+);
+
+export type LiveTvSourceRow = typeof liveTvSources.$inferSelect;
+export type LiveTvChannelRow = typeof liveTvChannels.$inferSelect;
+export type LiveTvProgramRow = typeof liveTvPrograms.$inferSelect;
 
 export type UserRow = typeof users.$inferSelect;
 export type LibraryRow = typeof libraries.$inferSelect;

@@ -48,11 +48,59 @@ export function decodePersonId(id: string): string | null {
   }
 }
 
+export interface CustomListSummaryInfo {
+  childCount: number;
+  posterPath: string | null;
+  backdropPath: string | null;
+}
+
+function imagePathToTag(path?: string | null, fallback = 'primary'): string | undefined {
+  if (!path) return undefined;
+  return path.replace(/^\//, '').replace(/\.[^.]+$/, '') || fallback;
+}
+
+export async function loadCustomListSummaryMap(
+  db: AppDatabase,
+  listIds: string[],
+): Promise<Map<string, CustomListSummaryInfo>> {
+  const map = new Map<string, CustomListSummaryInfo>();
+  if (listIds.length === 0) return map;
+
+  const entries = await db
+    .select({
+      listId: customListItems.listId,
+      posterPath: mediaItems.posterPath,
+      backdropPath: mediaItems.backdropPath,
+      stillPath: mediaItems.stillPath,
+    })
+    .from(customListItems)
+    .innerJoin(mediaItems, eq(customListItems.itemId, mediaItems.id))
+    .where(inArray(customListItems.listId, listIds))
+    .orderBy(asc(customListItems.position));
+
+  for (const e of entries) {
+    const cur = map.get(e.listId) ?? { childCount: 0, posterPath: null, backdropPath: null };
+    cur.childCount += 1;
+    if (!cur.posterPath) cur.posterPath = e.posterPath ?? e.stillPath ?? null;
+    if (!cur.backdropPath) cur.backdropPath = e.backdropPath ?? e.stillPath ?? null;
+    map.set(e.listId, cur);
+  }
+  return map;
+}
+
 export function formatCustomListDto(
   list: CustomListRow,
   serverId: string,
-  childCount?: number,
+  summary?: number | CustomListSummaryInfo,
+  isFavorite = false,
 ) {
+  const childCount = typeof summary === 'number' ? summary : (summary?.childCount ?? 0);
+  const fallbackPoster = typeof summary === 'object' ? summary.posterPath : null;
+  const fallbackBackdrop = typeof summary === 'object' ? summary.backdropPath : null;
+
+  const primaryTag = imagePathToTag(list.posterPath ?? fallbackPoster, 'primary');
+  const backdropTag = imagePathToTag(list.backdropPath ?? fallbackBackdrop, 'backdrop');
+
   return {
     Name: list.name,
     ServerId: serverId,
@@ -62,16 +110,73 @@ export function formatCustomListDto(
     MediaType: 'Video',
     Overview: list.overview ?? undefined,
     DateCreated: list.createdAt,
-    ChildCount: childCount ?? 0,
+    ChildCount: childCount,
     CanDelete: true,
+    ProviderIds: list.tmdbCollectionId ? { Tmdb: String(list.tmdbCollectionId) } : {},
+    ImageTags: primaryTag ? { Primary: primaryTag } : {},
+    BackdropImageTags: backdropTag ? [backdropTag] : [],
     UserData: {
       PlaybackPositionTicks: 0,
       PlayCount: 0,
-      IsFavorite: false,
+      IsFavorite: isFavorite,
       Played: false,
       Key: list.id,
     },
   };
+}
+
+const EXTRA_FAVORITES_PREF_KEY = 'favorites:extra';
+
+export async function loadExtraFavorites(db: AppDatabase, userId: string): Promise<Set<string>> {
+  const [row] = await db
+    .select()
+    .from(userPreferences)
+    .where(and(eq(userPreferences.userId, userId), eq(userPreferences.prefKey, EXTRA_FAVORITES_PREF_KEY)))
+    .limit(1);
+  if (!row) return new Set();
+  try {
+    const parsed = JSON.parse(row.dataJson);
+    return Array.isArray(parsed)
+      ? new Set(parsed.filter((v): v is string => typeof v === 'string'))
+      : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+export async function setExtraFavorite(
+  db: AppDatabase,
+  userId: string,
+  itemId: string,
+  isFavorite: boolean,
+): Promise<void> {
+  const favs = await loadExtraFavorites(db, userId);
+  if (isFavorite) favs.add(itemId);
+  else favs.delete(itemId);
+
+  const now = new Date().toISOString();
+  const dataJson = JSON.stringify(Array.from(favs));
+  const [existing] = await db
+    .select({ prefKey: userPreferences.prefKey })
+    .from(userPreferences)
+    .where(and(eq(userPreferences.userId, userId), eq(userPreferences.prefKey, EXTRA_FAVORITES_PREF_KEY)))
+    .limit(1);
+
+  if (existing) {
+    await db
+      .update(userPreferences)
+      .set({ dataJson, updatedAt: now })
+      .where(
+        and(eq(userPreferences.userId, userId), eq(userPreferences.prefKey, EXTRA_FAVORITES_PREF_KEY)),
+      );
+  } else {
+    await db.insert(userPreferences).values({
+      userId,
+      prefKey: EXTRA_FAVORITES_PREF_KEY,
+      dataJson,
+      updatedAt: now,
+    });
+  }
 }
 
 export async function loadUserConfigOverride(
@@ -289,30 +394,64 @@ export function registerJellyfinExtraRoutes(app: Hono<AppContext>): void {
     const [targetUser] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
     if (!targetUser) return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
 
+    const startIndex = Math.max(0, Number(c.req.query('StartIndex') || c.req.query('startIndex') || 0));
+    const limit = Math.min(100, Math.max(1, Number(c.req.query('Limit') || c.req.query('limit') || 30)));
+
+    // Honor IsFavorite filter (Favorites page queries /Persons?Filters=IsFavorite)
+    const filters = (c.req.query('Filters') || c.req.query('filters') || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    const isFavoriteQuery =
+      (c.req.query('IsFavorite') || c.req.query('isFavorite') || '').toLowerCase() === 'true';
+    const wantFavoritesOnly = isFavoriteQuery || filters.includes('isfavorite');
+    const extraFavs = await loadExtraFavorites(db, targetId);
+    if (wantFavoritesOnly && extraFavs.size === 0) {
+      return c.json({ Items: [], TotalRecordCount: 0, StartIndex: startIndex });
+    }
+
     const permittedLibs = await getPermittedLibraryIds(db, targetUser);
     if (permittedLibs.length === 0) return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
 
     const searchTerm = (c.req.query('SearchTerm') || c.req.query('searchTerm') || '').trim().toLowerCase();
-    const startIndex = Math.max(0, Number(c.req.query('StartIndex') || c.req.query('startIndex') || 0));
-    const limit = Math.min(100, Math.max(1, Number(c.req.query('Limit') || c.req.query('limit') || 30)));
 
     const rows = await db
       .select({ peopleJson: mediaItems.peopleJson })
       .from(mediaItems)
       .where(inArray(mediaItems.libraryId, permittedLibs));
 
-    const peopleMap = new Map<string, { name: string; type: string }>();
+    const peopleMap = new Map<
+      string,
+      { id: string; name: string; type: string; primaryImageTag?: string }
+    >();
     for (const r of rows) {
       if (!r.peopleJson) continue;
       try {
-        const list = JSON.parse(r.peopleJson) as Array<{ Name?: string; name?: string; Type?: string; type?: string }>;
+        const list = JSON.parse(r.peopleJson) as Array<{
+          Id?: string;
+          Name?: string;
+          name?: string;
+          Type?: string;
+          type?: string;
+          PrimaryImageTag?: string;
+        }>;
         for (const p of list) {
           const name = (p.Name ?? p.name ?? '').trim();
           if (!name) continue;
           const key = name.toLowerCase();
           if (searchTerm && !key.includes(searchTerm)) continue;
-          if (!peopleMap.has(key)) {
-            peopleMap.set(key, { name, type: p.Type ?? p.type ?? 'Actor' });
+          const existing = peopleMap.get(key);
+          const id = p.Id && /^\d+$/.test(String(p.Id)) ? String(p.Id) : makePersonId(name);
+          if (!existing) {
+            peopleMap.set(key, {
+              id,
+              name,
+              type: p.Type ?? p.type ?? 'Actor',
+              primaryImageTag: p.PrimaryImageTag || undefined,
+            });
+          } else if (!existing.primaryImageTag && p.PrimaryImageTag) {
+            existing.primaryImageTag = p.PrimaryImageTag;
+            if (/^\d+$/.test(id)) existing.id = id;
           }
         }
       } catch {
@@ -321,16 +460,31 @@ export function registerJellyfinExtraRoutes(app: Hono<AppContext>): void {
     }
 
     const serverId = c.env.SERVER_ID || 'airfin-server-0001';
-    const all = Array.from(peopleMap.values()).sort((a, b) => a.name.localeCompare(b.name));
+    let all = Array.from(peopleMap.values());
+    if (wantFavoritesOnly) {
+      all = all.filter((p) => extraFavs.has(p.id) || extraFavs.has(makePersonId(p.name)));
+    }
+    all.sort((a, b) => a.name.localeCompare(b.name));
     const paged = all.slice(startIndex, startIndex + limit);
     return c.json({
-      Items: paged.map((p) => ({
-        Name: p.name,
-        ServerId: serverId,
-        Id: makePersonId(p.name),
-        Type: 'Person',
-        Role: p.type,
-      })),
+      Items: paged.map((p) => {
+        const isFav = extraFavs.has(p.id) || extraFavs.has(makePersonId(p.name));
+        return {
+          Name: p.name,
+          ServerId: serverId,
+          Id: p.id,
+          Type: 'Person',
+          Role: p.type,
+          ImageTags: p.primaryImageTag ? { Primary: p.primaryImageTag } : {},
+          UserData: {
+            PlaybackPositionTicks: 0,
+            PlayCount: 0,
+            IsFavorite: isFav,
+            Played: false,
+            Key: p.id,
+          },
+        };
+      }),
       TotalRecordCount: all.length,
       StartIndex: startIndex,
     });
@@ -505,11 +659,29 @@ export function registerJellyfinExtraRoutes(app: Hono<AppContext>): void {
     return c.json({ Id: id });
   });
 
+  async function loadEditablePlaylist(c: Context<AppContext>, playlistId: string) {
+    const currentUser = c.get('currentUser')!;
+    const [list] = await c
+      .get('db')
+      .select()
+      .from(customLists)
+      .where(and(eq(customLists.id, playlistId), eq(customLists.kind, 'Playlist')))
+      .limit(1);
+    if (!list) return { error: c.json({ error: 'Playlist not found' }, 404), list: null };
+    if (!currentUser.isAdmin && list.ownerUserId && list.ownerUserId !== currentUser.id) {
+      return { error: c.json({ error: 'Forbidden' }, 403), list: null };
+    }
+    return { error: null, list };
+  }
+
   app.get('/playlists/:playlistId/items', requireJellyfinAuth, async (c) => {
     const playlistId = c.req.param('playlistId');
     if (!playlistId) return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
     const targetId = resolveReqUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
+
+    const { error } = await loadEditablePlaylist(c, playlistId);
+    if (error) return error;
 
     const db = c.get('db');
     const entries = await db
@@ -548,6 +720,8 @@ export function registerJellyfinExtraRoutes(app: Hono<AppContext>): void {
   app.post('/playlists/:playlistId/items', requireJellyfinAuth, async (c) => {
     const playlistId = c.req.param('playlistId');
     if (!playlistId) return c.json({ error: 'Playlist not found' }, 404);
+    const { error } = await loadEditablePlaylist(c, playlistId);
+    if (error) return error;
     const ids = parseIdsCsv(c.req.query('Ids') || c.req.query('ids'));
     await addItemsToCustomList(c.get('db'), playlistId, ids);
     return c.body(null, 204);
@@ -556,6 +730,8 @@ export function registerJellyfinExtraRoutes(app: Hono<AppContext>): void {
   app.delete('/playlists/:playlistId/items', requireJellyfinAuth, async (c) => {
     const playlistId = c.req.param('playlistId');
     if (!playlistId) return c.json({ error: 'Playlist not found' }, 404);
+    const { error } = await loadEditablePlaylist(c, playlistId);
+    if (error) return error;
     const entryIds = parseIdsCsv(c.req.query('EntryIds') || c.req.query('entryIds'));
     if (entryIds.length > 0) {
       await c
@@ -571,6 +747,8 @@ export function registerJellyfinExtraRoutes(app: Hono<AppContext>): void {
     const entryId = c.req.param('entryId');
     const newIndex = Math.max(0, Number(c.req.param('newIndex') || 0));
     if (!playlistId || !entryId) return c.body(null, 204);
+    const { error } = await loadEditablePlaylist(c, playlistId);
+    if (error) return error;
 
     const db = c.get('db');
     const rows = await db
@@ -600,9 +778,16 @@ export function registerJellyfinExtraRoutes(app: Hono<AppContext>): void {
 
   app.post('/collections', requireJellyfinAuth, async (c) => {
     const currentUser = c.get('currentUser')!;
-    const name = (c.req.query('Name') || c.req.query('name') || '').trim();
+    const body = (await c.req.json().catch(() => ({}))) as {
+      Name?: string;
+      Ids?: string[];
+    };
+    const name = (c.req.query('Name') || c.req.query('name') || body.Name || '').trim();
     if (!name) return c.json({ error: 'Collection name is required' }, 400);
-    const ids = parseIdsCsv(c.req.query('Ids') || c.req.query('ids'));
+    const ids = [
+      ...parseIdsCsv(c.req.query('Ids') || c.req.query('ids')),
+      ...(Array.isArray(body.Ids) ? body.Ids : []),
+    ];
 
     const id = generateId();
     const now = new Date().toISOString();
@@ -613,6 +798,7 @@ export function registerJellyfinExtraRoutes(app: Hono<AppContext>): void {
       ownerUserId: currentUser.id,
       name,
       overview: null,
+      source: 'manual',
       createdAt: now,
       updatedAt: now,
     });
@@ -647,6 +833,115 @@ export function registerJellyfinExtraRoutes(app: Hono<AppContext>): void {
         .delete(customListItems)
         .where(and(eq(customListItems.listId, collectionId), inArray(customListItems.itemId, ids)));
     }
+    return c.body(null, 204);
+  });
+
+  // Update metadata of a custom Playlist / Collection (BoxSet) or MediaItem (Movie/Series/Season/Episode)
+  app.post('/items/:itemId', requireJellyfinAuth, async (c) => {
+    const itemId = c.req.param('itemId');
+    if (!itemId) return c.json({ error: 'Item not found' }, 404);
+    const currentUser = c.get('currentUser')!;
+    const db = c.get('db');
+    const body = (await c.req.json().catch(() => ({}))) as {
+      Name?: string;
+      OriginalTitle?: string | null;
+      ForcedSortName?: string | null;
+      Overview?: string | null;
+      PremiereDate?: string | null;
+      ProductionYear?: number | null;
+      CommunityRating?: number | null;
+      Genres?: string[];
+      ProviderIds?: Record<string, string | null>;
+    };
+
+    const [list] = await db.select().from(customLists).where(eq(customLists.id, itemId)).limit(1);
+    if (list) {
+      if (!currentUser.isAdmin && list.ownerUserId && list.ownerUserId !== currentUser.id) {
+        return c.json({ error: 'Forbidden' }, 403);
+      }
+      const nextName = typeof body.Name === 'string' && body.Name.trim() ? body.Name.trim() : list.name;
+      const nextOverview = body.Overview !== undefined ? body.Overview : list.overview;
+      await db
+        .update(customLists)
+        .set({
+          name: nextName,
+          overview: nextOverview,
+          updatedAt: new Date().toISOString(),
+        })
+        .where(eq(customLists.id, itemId));
+      return c.body(null, 204);
+    }
+
+    const [lib] = await db.select().from(libraries).where(eq(libraries.id, itemId)).limit(1);
+    if (lib) {
+      if (!currentUser.isAdmin) return c.json({ error: 'Admin privileges required' }, 403);
+      const nextName =
+        typeof body.Name === 'string' && body.Name.trim() ? body.Name.trim() : lib.name;
+      await db
+        .update(libraries)
+        .set({ name: nextName, updatedAt: new Date().toISOString() })
+        .where(eq(libraries.id, itemId));
+      return c.body(null, 204);
+    }
+
+    const [media] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+    if (!media) return c.json({ error: 'Item not found' }, 404);
+    if (!currentUser.isAdmin) return c.json({ error: 'Admin privileges required' }, 403);
+
+    const nextTitle =
+      typeof body.Name === 'string' && body.Name.trim() ? body.Name.trim() : media.title;
+    const nextSortTitle =
+      typeof body.ForcedSortName === 'string' && body.ForcedSortName.trim()
+        ? body.ForcedSortName.trim().toLowerCase()
+        : nextTitle.replace(/^(?:the|a|an)\s+/i, '').trim().toLowerCase();
+
+    const rawTmdb = body.ProviderIds?.Tmdb ?? body.ProviderIds?.tmdb;
+    const nextTmdbId =
+      rawTmdb !== undefined
+        ? rawTmdb && Number.isFinite(Number(rawTmdb))
+          ? Number(rawTmdb)
+          : null
+        : media.tmdbId;
+    const rawImdb = body.ProviderIds?.Imdb ?? body.ProviderIds?.imdb;
+    const nextImdbId = rawImdb !== undefined ? (rawImdb?.trim() || null) : media.imdbId;
+
+    const nextPremiere =
+      body.PremiereDate !== undefined
+        ? body.PremiereDate
+          ? String(body.PremiereDate).slice(0, 10)
+          : null
+        : media.premiereDate;
+
+    await db
+      .update(mediaItems)
+      .set({
+        title: nextTitle,
+        originalTitle:
+          body.OriginalTitle !== undefined ? (body.OriginalTitle || null) : media.originalTitle,
+        sortTitle: nextSortTitle,
+        overview: body.Overview !== undefined ? (body.Overview || null) : media.overview,
+        premiereDate: nextPremiere,
+        year:
+          body.ProductionYear !== undefined
+            ? body.ProductionYear && Number.isFinite(Number(body.ProductionYear))
+              ? Number(body.ProductionYear)
+              : null
+            : media.year,
+        communityRating:
+          body.CommunityRating !== undefined
+            ? body.CommunityRating != null && Number.isFinite(Number(body.CommunityRating))
+              ? Number(body.CommunityRating)
+              : null
+            : media.communityRating,
+        genresJson: Array.isArray(body.Genres)
+          ? JSON.stringify(body.Genres.filter((g) => typeof g === 'string' && g.trim()))
+          : media.genresJson,
+        tmdbId: nextTmdbId,
+        imdbId: nextImdbId,
+        updatedAt: new Date().toISOString(),
+      })
+      .where(eq(mediaItems.id, itemId));
+
     return c.body(null, 204);
   });
 
