@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "build": "pnpm run web:sync && pnpm run typecheck",
-    "deploy": "wrangler deploy",
+    "deploy": "pnpm run db:migrate:remote && wrangler deploy",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
