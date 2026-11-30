@@ -1507,8 +1507,14 @@ export function createJellyfinRoutes(): Hono<AppContext> {
     const token = c.get('authToken');
 
     return c.json({
-      MediaSources: files.map((f) =>
-        formatMediaSourceInfo(item, f, subsByFile.get(f.id) ?? [], token),
+      MediaSources: files.map((f, idx) =>
+        formatMediaSourceInfo(
+          item,
+          f,
+          subsByFile.get(f.id) ?? [],
+          token,
+          idx === 0 ? item.id : f.id,
+        ),
       ),
       PlaySessionId: generateId(),
     });
@@ -1628,11 +1634,19 @@ export function createJellyfinRoutes(): Hono<AppContext> {
       if (!item) return c.json({ error: 'Item not found' }, 404);
       if (!canAccessLibrary(currentUser, item.libraryId)) return c.json({ error: 'Forbidden' }, 403);
 
-      const subs = await db
+      let subs = await db
         .select()
         .from(mediaSubtitles)
         .where(eq(mediaSubtitles.mediaFileId, sourceId))
         .orderBy(asc(mediaSubtitles.fileName));
+
+      if (subs.length === 0 && sourceId === item.id) {
+        subs = await db
+          .select()
+          .from(mediaSubtitles)
+          .where(eq(mediaSubtitles.mediaItemId, item.id))
+          .orderBy(asc(mediaSubtitles.fileName));
+      }
 
       // Stream indices for external subtitles start at 2 (0=Video, 1=Audio)
       const subIdx = indexParam >= 2 ? indexParam - 2 : indexParam;

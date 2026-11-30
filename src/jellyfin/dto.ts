@@ -97,7 +97,9 @@ export function formatMediaSourceInfo(
   file: MediaFileRow,
   subtitles: MediaSubtitleRow[],
   token?: string,
+  sourceId?: string,
 ) {
+  const effectiveSourceId = sourceId ?? item.id;
   const tokenParam = token ? `&api_key=${encodeURIComponent(token)}` : '';
   const container = file.container || 'mkv';
 
@@ -136,7 +138,7 @@ export function formatMediaSourceInfo(
       IsTextSubtitleStream: true,
       SupportsExternalStream: true,
       DeliveryMethod: 'External',
-      DeliveryUrl: `/Videos/${item.id}/${file.id}/Subtitles/${streamIndex}/Stream.${sub.codec}${
+      DeliveryUrl: `/Videos/${item.id}/${effectiveSourceId}/Subtitles/${streamIndex}/Stream.${sub.codec}${
         token ? `?api_key=${encodeURIComponent(token)}` : ''
       }`,
       Path: sub.remotePath,
@@ -145,7 +147,7 @@ export function formatMediaSourceInfo(
 
   return {
     Protocol: 'File',
-    Id: file.id,
+    Id: effectiveSourceId,
     Path: `/${file.remotePath.replace(/^\/+/, '')}`,
     Type: 'Default',
     Container: container,
@@ -166,7 +168,7 @@ export function formatMediaSourceInfo(
     RequiresClosing: false,
     SupportsProbing: false,
     DirectStreamUrl: `/Videos/${item.id}/stream.${container}?static=true&MediaSourceId=${encodeURIComponent(
-      file.id,
+      effectiveSourceId,
     )}${tokenParam}`,
     MediaStreams: mediaStreams,
     DefaultAudioStreamIndex: 1,
@@ -223,8 +225,14 @@ export function formatBaseItemDto(options: {
 
   const mediaSources =
     files && files.length > 0
-      ? files.map((f) =>
-          formatMediaSourceInfo(item, f, subtitlesByFileId?.get(f.id) ?? [], token),
+      ? files.map((f, idx) =>
+          formatMediaSourceInfo(
+            item,
+            f,
+            subtitlesByFileId?.get(f.id) ?? [],
+            token,
+            idx === 0 ? item.id : f.id,
+          ),
         )
       : undefined;
 
