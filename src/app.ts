@@ -93,7 +93,7 @@ export function createApp(options?: CreateAppOptions): Hono<AppContext> {
     }
     return redirectTo('/web/');
   });
-  app.on(['GET', 'HEAD'], '/web/', async (c) => {
+  app.on(['GET', 'HEAD'], ['/web/', '/web/index.html'], async (c) => {
     if (c.req.method === 'GET' && (await isUninitialized(c.get('db')))) {
       return redirectTo('/setup');
     }
