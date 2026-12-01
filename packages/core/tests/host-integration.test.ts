@@ -85,7 +85,9 @@ describe('Jellyfin core mounted by a host', () => {
     expect(anonymous.status).toBe(401);
   });
 
-  it('prefixes the URLs in Items and PlaybackInfo with the base path', async () => {
+  // Jellyfin returns stream and subtitle URLs relative to the server address, which already
+  // carries the base path, so clients join them as `${serverAddress}${url}`.
+  it('returns Items and PlaybackInfo URLs relative to the server address', async () => {
     const host = await createHost({ basePath: '/jellyfin' });
     const movie = await ingestInception(host);
     const [library] = await host.db.select().from(schema.libraries);
@@ -105,9 +107,9 @@ describe('Jellyfin core mounted by a host', () => {
       }>;
     };
     const source = item.MediaSources[0]!;
-    expect(source.DirectStreamUrl).toMatch(new RegExp(`^/jellyfin/Videos/${movie.id}/stream\\.mkv\\?`));
+    expect(source.DirectStreamUrl).toMatch(new RegExp(`^/Videos/${movie.id}/stream\\.mkv\\?`));
     const subtitle = source.MediaStreams.find((s) => s.Type === 'Subtitle');
-    expect(subtitle?.DeliveryUrl).toMatch(new RegExp(`^/jellyfin/Videos/${movie.id}/`));
+    expect(subtitle?.DeliveryUrl).toMatch(new RegExp(`^/Videos/${movie.id}/`));
 
     const infoRes = await host.authed(`/jellyfin/Items/${movie.id}/PlaybackInfo`, {
       method: 'POST',
@@ -119,10 +121,12 @@ describe('Jellyfin core mounted by a host', () => {
       subtitle?.DeliveryUrl,
     );
 
-    // The returned subtitle URL resolves against the host origin.
-    const subRes = await host.req(subtitle!.DeliveryUrl!);
+    // The returned URLs resolve against the server address, as a client joins them.
+    const subRes = await host.req(`/jellyfin${subtitle!.DeliveryUrl!}`);
     expect(subRes.status).toBe(200);
     expect(await subRes.text()).toContain('hello');
+    const streamRes = await host.req(`/jellyfin${source.DirectStreamUrl}`, { redirect: 'manual' });
+    expect(streamRes.status).toBe(302);
   });
 
   it('redirects playback to the play target of the injected StorageRegistry', async () => {

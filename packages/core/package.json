@@ -1,6 +1,6 @@
 {
   "name": "@bonaysoft/airfin-core",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Jellyfin Server API core of Airfin: routes, DTOs, playback state and media catalog for Cloudflare Workers hosts.",
   "license": "UNLICENSED",
   "type": "module",
