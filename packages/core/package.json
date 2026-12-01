@@ -35,7 +35,7 @@
     "test": "vitest run"
   },
   "peerDependencies": {
-    "drizzle-orm": "^0.44.0",
+    "drizzle-orm": "^0.44.0 || ^0.45.0",
     "hono": "^4.7.10"
   },
   "devDependencies": {
