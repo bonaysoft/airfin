@@ -527,7 +527,7 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
     const serverId = c.get('server').id;
     const token = c.get('authToken');
     return c.json({
-      Items: rows.map((item) => formatBaseItemDto({ basePath: c.get('basePath'), item, serverId, token })),
+      Items: rows.map((item) => formatBaseItemDto({ item, serverId, token })),
       TotalRecordCount: rows.length,
       StartIndex: 0,
     });
@@ -588,7 +588,7 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
         CategoryId: makeGenreId(genre),
         BaselineItemName: genre,
         RecommendationType: 'SimilarToLikedItem',
-        Items: list.map((item) => formatBaseItemDto({ basePath: c.get('basePath'), item, serverId, token })),
+        Items: list.map((item) => formatBaseItemDto({ item, serverId, token })),
       }));
 
     return c.json(shelves);
@@ -703,7 +703,7 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
     const token = c.get('authToken');
     return c.json({
       Items: paged.map(({ entry, item }) => ({
-        ...formatBaseItemDto({ basePath: c.get('basePath'), item, serverId, playback: pbMap.get(item.id), token }),
+        ...formatBaseItemDto({ item, serverId, playback: pbMap.get(item.id), token }),
         PlaylistItemId: entry.id,
       })),
       TotalRecordCount: entries.length,

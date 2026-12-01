@@ -488,7 +488,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
 
     return c.json(
       rows.map((item) =>
-        formatBaseItemDto({ basePath: c.get('basePath'),
+        formatBaseItemDto({
           item,
           serverId,
           playback: playbackMap.get(item.id),
@@ -582,7 +582,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
 
     return c.json({
       Items: paged.map(({ item, playback }) =>
-        formatBaseItemDto({ basePath: c.get('basePath'),
+        formatBaseItemDto({
           item,
           serverId,
           playback,
@@ -767,7 +767,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
         const token = c.get('authToken');
         return c.json({
           Items: pagedEntries.map(({ entry, item }) => ({
-            ...formatBaseItemDto({ basePath: c.get('basePath'), item, serverId, playback: pbMap.get(item.id), token }),
+            ...formatBaseItemDto({ item, serverId, playback: pbMap.get(item.id), token }),
             ...(customList.kind === 'Playlist' ? { PlaylistItemId: entry.id } : {}),
           })),
           TotalRecordCount: visible.length,
@@ -937,7 +937,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
 
     return c.json({
       Items: paged.map((item) =>
-        formatBaseItemDto({ basePath: c.get('basePath'),
+        formatBaseItemDto({
           item,
           serverId,
           playback: playbackMap.get(item.id),
@@ -1250,7 +1250,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     }
 
     return c.json(
-      formatBaseItemDto({ basePath: c.get('basePath'),
+      formatBaseItemDto({
         item,
         serverId: c.get('server').id,
         playback: playbackMap.get(item.id),
@@ -1288,7 +1288,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
         .from(mediaItems)
         .where(eq(mediaItems.id, item.seasonId))
         .limit(1);
-      if (season) ancestors.push(formatBaseItemDto({ basePath: c.get('basePath'), item: season, serverId }));
+      if (season) ancestors.push(formatBaseItemDto({ item: season, serverId }));
     }
     if (item.seriesId) {
       const [series] = await db
@@ -1296,7 +1296,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
         .from(mediaItems)
         .where(eq(mediaItems.id, item.seriesId))
         .limit(1);
-      if (series) ancestors.push(formatBaseItemDto({ basePath: c.get('basePath'), item: series, serverId }));
+      if (series) ancestors.push(formatBaseItemDto({ item: series, serverId }));
     }
     const [lib] = await db.select().from(libraries).where(eq(libraries.id, item.libraryId)).limit(1);
     if (lib) ancestors.push(formatLibraryViewDto(lib, serverId));
@@ -1322,7 +1322,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     const serverId = c.get('server').id;
     const token = c.get('authToken');
     return c.json({
-      Items: similar.map((s) => formatBaseItemDto({ basePath: c.get('basePath'), item: s, serverId, token })),
+      Items: similar.map((s) => formatBaseItemDto({ item: s, serverId, token })),
       TotalRecordCount: similar.length,
       StartIndex: 0,
     });
@@ -1469,7 +1469,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
 
     return c.json({
       Items: paged.map(({ episode }) =>
-        formatBaseItemDto({ basePath: c.get('basePath'),
+        formatBaseItemDto({
           item: episode,
           serverId,
           playback: playbackMap.get(episode.id),
@@ -1516,7 +1516,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     const items = seasons.map((season) => {
       const seasonEps = allEps.filter((e) => e.seasonId === season.id);
       const unplayedCount = seasonEps.filter((e) => !epPlaybacks.get(e.id)?.isPlayed).length;
-      return formatBaseItemDto({ basePath: c.get('basePath'),
+      return formatBaseItemDto({
         item: season,
         serverId,
         seriesName: series.title,
@@ -1582,7 +1582,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
 
     return c.json({
       Items: paged.map((ep) =>
-        formatBaseItemDto({ basePath: c.get('basePath'),
+        formatBaseItemDto({
           item: ep,
           serverId,
           playback: playbackMap.get(ep.id),
@@ -1759,7 +1759,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
         .where(eq(liveTvChannels.id, itemId))
         .limit(1);
       if (liveCh) {
-        return c.json(formatLiveTvPlaybackInfo(c.get('basePath'), liveCh, c.get('authToken')));
+        return c.json(formatLiveTvPlaybackInfo(liveCh, c.get('authToken')));
       }
       return c.json({ error: 'Item not found' }, 404);
     }
@@ -1772,7 +1772,6 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     return c.json({
       MediaSources: files.map((f, idx) =>
         formatMediaSourceInfo(
-          c.get('basePath'),
           item,
           f,
           subsByFile.get(f.id) ?? [],

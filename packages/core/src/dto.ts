@@ -93,7 +93,6 @@ export function formatUserDataDto(
 }
 
 export function formatMediaSourceInfo(
-  basePath: string,
   item: MediaItemRow,
   file: MediaFileRow,
   subtitles: MediaSubtitleRow[],
@@ -139,7 +138,7 @@ export function formatMediaSourceInfo(
       IsTextSubtitleStream: true,
       SupportsExternalStream: true,
       DeliveryMethod: 'External',
-      DeliveryUrl: `${basePath}/Videos/${item.id}/${effectiveSourceId}/Subtitles/${streamIndex}/Stream.${sub.codec}${
+      DeliveryUrl: `/Videos/${item.id}/${effectiveSourceId}/Subtitles/${streamIndex}/Stream.${sub.codec}${
         token ? `?api_key=${encodeURIComponent(token)}` : ''
       }`,
       Path: sub.remotePath,
@@ -168,7 +167,7 @@ export function formatMediaSourceInfo(
     RequiresOpening: false,
     RequiresClosing: false,
     SupportsProbing: false,
-    DirectStreamUrl: `${basePath}/Videos/${item.id}/stream.${container}?static=true&MediaSourceId=${encodeURIComponent(
+    DirectStreamUrl: `/Videos/${item.id}/stream.${container}?static=true&MediaSourceId=${encodeURIComponent(
       effectiveSourceId,
     )}${tokenParam}`,
     MediaStreams: mediaStreams,
@@ -180,7 +179,6 @@ export function formatMediaSourceInfo(
 }
 
 export function formatBaseItemDto(options: {
-  basePath: string;
   item: MediaItemRow;
   serverId: string;
   playback?: UserPlaybackRow;
@@ -229,7 +227,6 @@ export function formatBaseItemDto(options: {
     files && files.length > 0
       ? files.map((f, idx) =>
           formatMediaSourceInfo(
-            options.basePath,
             item,
             f,
             subtitlesByFileId?.get(f.id) ?? [],

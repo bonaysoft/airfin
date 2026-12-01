@@ -120,14 +120,13 @@ export function formatLiveTvChannelDto(options: {
 }
 
 export function formatLiveTvPlaybackInfo(
-  basePath: string,
   channel: LiveTvChannelRow,
   token?: string,
 ) {
   const isHls = /\.m3u8(\?|$)/i.test(channel.streamUrl);
   const container = isHls ? 'hls' : 'ts';
   const apiKeyQuery = token ? `?api_key=${encodeURIComponent(token)}` : '';
-  const liveUrl = `${basePath}/Videos/${channel.id}/live.m3u8${apiKeyQuery}`;
+  const liveUrl = `/Videos/${channel.id}/live.m3u8${apiKeyQuery}`;
   return {
     MediaSources: [
       {
