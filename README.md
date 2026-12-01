@@ -51,16 +51,16 @@ pnpm install
 
 ### 2. 配置本地环境变量
 
-复制 `.dev.vars.example` 为 `.dev.vars` 并按需修改：
+复制 `apps/worker/.dev.vars.example` 为 `apps/worker/.dev.vars` 并按需修改：
 
 ```bash
-cp .dev.vars.example .dev.vars
+cp apps/worker/.dev.vars.example apps/worker/.dev.vars
 ```
 
 ### 3. 初始化本地 D1 数据库迁移
 
 ```bash
-pnpm db:migrate:local
+pnpm --filter airfin db:migrate:local
 ```
 
 ### 4. 启动本地开发服务
@@ -121,6 +121,8 @@ pnpm dev
 
 ## Cloudflare 部署
 
+以下命令在 `apps/worker` 目录下执行：
+
 ```bash
 # 1. 创建 D1 数据库与 KV 命名空间，并将返回的 id 填入 wrangler.toml
 npx wrangler d1 create airfin-db
@@ -138,7 +140,7 @@ npx wrangler secret put WEBHOOK_SECRET
 npx wrangler secret put HOLYARRS_WEBHOOK_SECRET
 
 # 4. 部署 Worker（含每 15 分钟一次的 Cron 增量同步）
-pnpm deploy
+pnpm run deploy
 ```
 
 ---
@@ -193,6 +195,17 @@ curl -X PATCH http://127.0.0.1:8787/api/admin/items/<itemId>/tmdb \
 4. 播放时客户端将自动使用 DirectPlay 并跟随 `302` 直连网盘播放。
 
 ---
+
+## 仓库结构与内核包
+
+| 路径 | 内容 |
+| --- | --- |
+| `packages/core` | `@bonaysoft/airfin-core`：Jellyfin Server API 内核（路由、DTO、播放进度、收藏、字幕、Live TV、插件、媒体解析与入库） |
+| `apps/worker` | 独立版：wrangler 配置、管理后台、用户与登录、Google Drive 存储、Cron 扫库、D1 迁移 |
+
+宿主用 `createJellyfinApp` 挂载内核，并注入 `basePath`、drizzle 数据库、`AuthAdapter`、`StorageRegistry`、缓存与 TMDB 客户端；内核不持有用户表，所有表名以 `jf_` 开头，由 `@bonaysoft/airfin-core/schema` 导出，供宿主纳入自己的 drizzle-kit 迁移。宿主已知 TMDB ID 时用 `MediaCatalog.ingestMovie` / `ingestEpisode` 直接入库，不经过刮削。`apps/worker` 就是这样一个宿主，可作为接入示例。
+
+推送 `core-v<版本号>` tag 时，GitHub Actions 把内核发布到 GitHub Packages（`npm.pkg.github.com`）。
 
 ## 测试与类型检查
 
