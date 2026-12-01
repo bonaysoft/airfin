@@ -1,31 +1,13 @@
 {
-  "name": "airfin",
-  "version": "0.1.0",
+  "name": "airfin-workspace",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@12.14.0",
   "scripts": {
-    "dev": "wrangler dev",
-    "build": "pnpm run web:sync && pnpm run typecheck",
-    "deploy": "pnpm run db:migrate:remote && wrangler deploy",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "db:generate": "drizzle-kit generate",
-    "db:migrate:local": "wrangler d1 migrations apply airfin-db --local",
-    "db:migrate:remote": "wrangler d1 migrations apply airfin-db --remote",
-    "web:sync": "bash scripts/sync-jellyfin-web.sh"
-  },
-  "dependencies": {
-    "drizzle-orm": "^0.44.0",
-    "hono": "^4.7.10"
-  },
-  "devDependencies": {
-    "@cloudflare/workers-types": "^4.20250514.0",
-    "@types/node": "^22.15.18",
-    "drizzle-kit": "^0.31.1",
-    "typescript": "^5.8.3",
-    "vitest": "^3.1.4",
-    "wrangler": "^4.16.1"
+    "dev": "pnpm --filter airfin run dev",
+    "build": "pnpm -r run build",
+    "deploy": "pnpm --filter airfin run deploy",
+    "typecheck": "pnpm -r run typecheck",
+    "test": "pnpm -r run test"
   }
 }

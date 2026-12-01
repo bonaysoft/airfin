@@ -1,0 +1,35 @@
+name: Release core
+
+on:
+  push:
+    tags: ['core-v*']
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          registry-url: https://npm.pkg.github.com
+          scope: '@bonaysoft'
+      - run: pnpm install --frozen-lockfile
+      - name: Check the tag matches the package version
+        run: |
+          version=$(node -p "require('./packages/core/package.json').version")
+          test "core-v${version}" = "${GITHUB_REF_NAME}" || {
+            echo "Tag ${GITHUB_REF_NAME} does not match @bonaysoft/airfin-core ${version}"
+            exit 1
+          }
+      - run: pnpm --filter @bonaysoft/airfin-core typecheck
+      - run: pnpm --filter @bonaysoft/airfin-core test
+      - name: Publish to GitHub Packages
+        run: pnpm --filter @bonaysoft/airfin-core publish --no-git-checks
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

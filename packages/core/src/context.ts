@@ -1,0 +1,67 @@
+import type { CacheStore } from './cache';
+import type { JellyfinDatabase } from './db';
+import type { TmdbClient } from './media/tmdb';
+import type { PluginRegistry } from './plugins/registry';
+import type { StorageRegistry } from './storage';
+
+export interface JellyfinClientInfo {
+  client?: string;
+  device?: string;
+  deviceId?: string;
+  version?: string;
+  token?: string;
+}
+
+// A host user as the Jellyfin core sees it. `allowedLibraryIds` null means every library.
+export interface JellyfinUser {
+  id: string;
+  name: string;
+  isAdmin: boolean;
+  allowedLibraryIds: string[] | null;
+}
+
+// Checks the credentials a Jellyfin client presents and answers with the host's users.
+export interface AuthAdapter {
+  // Verifies a username and password and opens a session. Returns null when they do not match.
+  authenticateByName(input: {
+    username: string;
+    password: string;
+    client: JellyfinClientInfo;
+  }): Promise<{ user: JellyfinUser; accessToken: string } | null>;
+  // Resolves the token a client sends on every request. Returns null when it is not valid.
+  authenticateToken(token: string, client: JellyfinClientInfo): Promise<JellyfinUser | null>;
+  getUser(userId: string): Promise<JellyfinUser | null>;
+  listUsers(): Promise<JellyfinUser[]>;
+  // Ends the session behind the token, when the host keeps sessions.
+  logout?(token: string): Promise<void>;
+}
+
+export interface JellyfinServerInfo {
+  id: string;
+  name: string;
+  // UI culture reported to clients, such as zh-CN.
+  language: string;
+}
+
+// Everything the core needs for one request, supplied by the host.
+export interface JellyfinDeps {
+  db: JellyfinDatabase;
+  auth: AuthAdapter;
+  storage: StorageRegistry;
+  cache: CacheStore;
+  tmdb: TmdbClient;
+  server: JellyfinServerInfo;
+  fetchFn?: typeof fetch;
+}
+
+export interface JellyfinVariables extends JellyfinDeps {
+  basePath: string;
+  plugins: PluginRegistry;
+  currentUser?: JellyfinUser;
+  authToken?: string;
+  clientInfo?: JellyfinClientInfo;
+}
+
+export type JellyfinEnv = {
+  Variables: JellyfinVariables;
+};
