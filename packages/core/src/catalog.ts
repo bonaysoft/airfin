@@ -25,6 +25,9 @@ export interface CatalogFile {
   name: string;
   path: string;
   size: number;
+  // The storage the file is in, when it is not the library's own storage, such as for a host
+  // whose libraries span several storages.
+  storageId?: string;
 }
 
 // Metadata a scanner or webhook already knows about a file, which takes precedence over TMDB.
@@ -106,10 +109,11 @@ export class MediaCatalog {
   ): Promise<'added' | 'updated' | 'ignored'> {
     const kind = classifyFile(file.path);
     if (kind === 'other') return 'ignored';
+    const storageId = file.storageId ?? library.storageId;
     if (kind === 'subtitle') {
-      return this.upsertSubtitle(library.storageId, file);
+      return this.upsertSubtitle(storageId, file);
     }
-    return this.upsertVideo(library, file, hint);
+    return this.upsertVideo(library, storageId, file, hint);
   }
 
   private async upsertSubtitle(
@@ -175,6 +179,7 @@ export class MediaCatalog {
 
   private async upsertVideo(
     library: LibraryRow,
+    storageId: string,
     file: CatalogFile,
     hint?: MediaUpsertHint,
   ): Promise<'added' | 'updated'> {
@@ -187,7 +192,7 @@ export class MediaCatalog {
       .select()
       .from(mediaFiles)
       .where(
-        and(eq(mediaFiles.storageId, library.storageId), eq(mediaFiles.remoteId, file.remoteId)),
+        and(eq(mediaFiles.storageId, storageId), eq(mediaFiles.remoteId, file.remoteId)),
       )
       .limit(1);
 
@@ -210,7 +215,7 @@ export class MediaCatalog {
       mediaItemId = movieItem.id;
     }
 
-    return this.attachVideoFile(library.storageId, file, mediaItemId, parsed.container, existingFile);
+    return this.attachVideoFile(storageId, file, mediaItemId, parsed.container, existingFile);
   }
 
   // Points the file at the item, then links any subtitles already synced next to it.

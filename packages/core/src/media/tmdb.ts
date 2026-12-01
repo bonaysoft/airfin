@@ -90,32 +90,38 @@ export interface TmdbEpisodeMetadata {
 
 export class TmdbClient {
   private readonly apiKey?: string;
+  // Set only for a TMDB-compatible proxy given in place of TMDB itself.
+  private readonly proxyBaseUrl?: string;
   private readonly language: string;
   private readonly cache: CacheStore;
   private readonly fetchFn: typeof fetch;
 
   constructor(options: {
     apiKey?: string;
+    // A TMDB-compatible API to use instead of TMDB, such as a proxy that holds the key. Without
+    // an apiKey the client sends no credentials to it.
+    baseUrl?: string;
     language?: string;
     cache: CacheStore;
     fetchFn?: typeof fetch;
   }) {
     this.apiKey = options.apiKey?.trim() || undefined;
+    this.proxyBaseUrl = options.baseUrl?.trim().replace(/\/+$/, '') || undefined;
     this.language = options.language || 'zh-CN';
     this.cache = options.cache;
     this.fetchFn = options.fetchFn ?? ((input, init) => globalThis.fetch(input, init));
   }
 
   public get isConfigured(): boolean {
-    return Boolean(this.apiKey);
+    return Boolean(this.apiKey || this.proxyBaseUrl);
   }
 
   private async request<T>(path: string, params: Record<string, string> = {}): Promise<T | null> {
-    if (!this.apiKey) return null;
+    if (!this.isConfigured) return null;
 
-    const url = new URL(`${TMDB_API_BASE}${path}`);
-    const isBearer = this.apiKey.startsWith('eyJ') || this.apiKey.length > 64;
-    if (!isBearer) {
+    const url = new URL(`${this.proxyBaseUrl ?? TMDB_API_BASE}${path}`);
+    const isBearer = Boolean(this.apiKey && (this.apiKey.startsWith('eyJ') || this.apiKey.length > 64));
+    if (this.apiKey && !isBearer) {
       url.searchParams.set('api_key', this.apiKey);
     }
     for (const [k, v] of Object.entries(params)) {
