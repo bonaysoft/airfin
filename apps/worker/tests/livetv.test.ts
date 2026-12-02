@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseM3u, parseXmltv } from '@bonaysoft/airfin-core';
+import { parseM3u, parseXmltv } from '@tftt/airfin-core';
 import { createTestEnv } from './helpers/test-env';
 
 function formatXmltvUtc(date: Date): string {

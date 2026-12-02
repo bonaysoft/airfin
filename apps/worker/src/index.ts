@@ -1,4 +1,4 @@
-import { syncAllLiveTv } from '@bonaysoft/airfin-core';
+import { syncAllLiveTv } from '@tftt/airfin-core';
 import { createApp } from './app';
 import { createServices } from './services';
 import type { Env } from './types/env';

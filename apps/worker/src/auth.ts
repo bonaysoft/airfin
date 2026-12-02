@@ -1,4 +1,4 @@
-import type { AuthAdapter, JellyfinUser } from '@bonaysoft/airfin-core';
+import type { AuthAdapter, JellyfinUser } from '@tftt/airfin-core';
 import { asc, eq } from 'drizzle-orm';
 import { apiKeys, type AppDatabase, userSessions, users, type UserRow } from './db';
 import { generateId, generateToken, verifyPassword } from './utils/crypto';

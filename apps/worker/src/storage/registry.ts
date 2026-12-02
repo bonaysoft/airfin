@@ -1,4 +1,4 @@
-import type { StorageRegistry as JellyfinStorageRegistry } from '@bonaysoft/airfin-core';
+import type { StorageRegistry as JellyfinStorageRegistry } from '@tftt/airfin-core';
 import type { Env, StorageConfigItem } from '../types/env';
 import { GoogleDriveProvider } from './gdrive';
 import { MockStorageProvider } from './mock';

@@ -1,4 +1,4 @@
-import type { MediaUpsertHint } from '@bonaysoft/airfin-core';
+import type { MediaUpsertHint } from '@tftt/airfin-core';
 
 export interface MediaUpsertEvent {
   type: 'media.upsert';

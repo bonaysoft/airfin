@@ -1,4 +1,4 @@
-import type { MediaCatalog, PluginRegistry, TmdbClient } from '@bonaysoft/airfin-core';
+import type { MediaCatalog, PluginRegistry, TmdbClient } from '@tftt/airfin-core';
 import type { RuntimeSettings } from '../config/runtime';
 import type { AppDatabase, UserRow } from '../db';
 import type { StorageRegistry } from '../storage/registry';

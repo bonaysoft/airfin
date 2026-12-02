@@ -1,4 +1,4 @@
-import type { CacheStore } from '@bonaysoft/airfin-core';
+import type { CacheStore } from '@tftt/airfin-core';
 
 export function kvCache(kv: KVNamespace): CacheStore {
   return {

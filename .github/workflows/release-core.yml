@@ -9,27 +9,28 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
+      # npm trusted publishing: npm exchanges this workflow's OIDC token, so no npm token is stored.
+      id-token: write
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: pnpm
-          registry-url: https://npm.pkg.github.com
-          scope: '@bonaysoft'
+          registry-url: https://registry.npmjs.org
       - run: pnpm install --frozen-lockfile
       - name: Check the tag matches the package version
         run: |
           version=$(node -p "require('./packages/core/package.json').version")
           test "core-v${version}" = "${GITHUB_REF_NAME}" || {
-            echo "Tag ${GITHUB_REF_NAME} does not match @bonaysoft/airfin-core ${version}"
+            echo "Tag ${GITHUB_REF_NAME} does not match @tftt/airfin-core ${version}"
             exit 1
           }
-      - run: pnpm --filter @bonaysoft/airfin-core typecheck
-      - run: pnpm --filter @bonaysoft/airfin-core test
-      - name: Publish to GitHub Packages
-        run: pnpm --filter @bonaysoft/airfin-core publish --no-git-checks
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - run: pnpm --filter @tftt/airfin-core typecheck
+      - run: pnpm --filter @tftt/airfin-core test
+      # pnpm packs, so publishConfig.exports replaces the source exports in the tarball; npm publishes
+      # it through trusted publishing, with a provenance statement.
+      - name: Pack
+        run: pnpm --filter @tftt/airfin-core pack --pack-destination "$RUNNER_TEMP/pack"
+      - name: Publish to npm
+        run: npx -y npm@11 publish "$RUNNER_TEMP"/pack/*.tgz --access public --provenance

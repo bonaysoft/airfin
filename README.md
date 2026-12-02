@@ -200,12 +200,12 @@ curl -X PATCH http://127.0.0.1:8787/api/admin/items/<itemId>/tmdb \
 
 | 路径 | 内容 |
 | --- | --- |
-| `packages/core` | `@bonaysoft/airfin-core`：Jellyfin Server API 内核（路由、DTO、播放进度、收藏、字幕、Live TV、插件、媒体解析与入库） |
+| `packages/core` | `@tftt/airfin-core`：Jellyfin Server API 内核（路由、DTO、播放进度、收藏、字幕、Live TV、插件、媒体解析与入库） |
 | `apps/worker` | 独立版：wrangler 配置、管理后台、用户与登录、Google Drive 存储、Cron 扫库、D1 迁移 |
 
-宿主用 `createJellyfinApp` 挂载内核，并注入 `basePath`、drizzle 数据库、`AuthAdapter`、`StorageRegistry`、缓存与 TMDB 客户端；内核不持有用户表，所有表名以 `jf_` 开头，由 `@bonaysoft/airfin-core/schema` 导出，供宿主纳入自己的 drizzle-kit 迁移。宿主已知 TMDB ID 时用 `MediaCatalog.ingestMovie` / `ingestEpisode` 直接入库，不经过刮削。`apps/worker` 就是这样一个宿主，可作为接入示例。
+宿主用 `createJellyfinApp` 挂载内核，并注入 `basePath`、drizzle 数据库、`AuthAdapter`、`StorageRegistry`、缓存与 TMDB 客户端；内核不持有用户表，所有表名以 `jf_` 开头，由 `@tftt/airfin-core/schema` 导出，供宿主纳入自己的 drizzle-kit 迁移。宿主已知 TMDB ID 时用 `MediaCatalog.ingestMovie` / `ingestEpisode` 直接入库，不经过刮削。`apps/worker` 就是这样一个宿主，可作为接入示例。
 
-推送 `core-v<版本号>` tag 时，GitHub Actions 把内核发布到 GitHub Packages（`npm.pkg.github.com`）。
+推送 `core-v<版本号>` tag 时，GitHub Actions 用 npm 的 trusted publishing（OIDC，无需令牌）把内核发布到 npm：[`@tftt/airfin-core`](https://www.npmjs.com/package/@tftt/airfin-core)。
 
 ## 测试与类型检查
 

@@ -1,6 +1,6 @@
-import type { StorageProvider as JellyfinStorageProvider } from '@bonaysoft/airfin-core';
+import type { StorageProvider as JellyfinStorageProvider } from '@tftt/airfin-core';
 
-export type { PlayTarget } from '@bonaysoft/airfin-core';
+export type { PlayTarget } from '@tftt/airfin-core';
 
 export interface StorageFile {
   remoteId: string;

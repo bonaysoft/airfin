@@ -16,7 +16,7 @@
     "web:sync": "bash scripts/sync-jellyfin-web.sh"
   },
   "dependencies": {
-    "@bonaysoft/airfin-core": "workspace:*",
+    "@tftt/airfin-core": "workspace:*",
     "drizzle-orm": "^0.44.0",
     "hono": "^4.7.10"
   },
