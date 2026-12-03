@@ -3,7 +3,7 @@ import {
   MediaCatalog,
   type PluginRegistry,
   TmdbClient,
-} from '@bonaysoft/airfin-core';
+} from '@tftt/airfin-core';
 import { loadRuntimeSettings, loadStorageRegistry, type RuntimeSettings } from './config/runtime';
 import { type AppDatabase, createDb } from './db';
 import { kvCache } from './kv-cache';

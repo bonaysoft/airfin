@@ -4,7 +4,7 @@ import {
   type MediaCatalog,
   type PluginRegistry,
   type TmdbClient,
-} from '@bonaysoft/airfin-core';
+} from '@tftt/airfin-core';
 import { and, eq } from 'drizzle-orm';
 import {
   libraries,

@@ -1,4 +1,4 @@
-import { createJellyfinApp } from '@bonaysoft/airfin-core';
+import { createJellyfinApp } from '@tftt/airfin-core';
 import { createAuthAdapter } from './auth';
 import { kvCache } from './kv-cache';
 import { createJellyfinHostRoutes } from './routes/jellyfin-host';

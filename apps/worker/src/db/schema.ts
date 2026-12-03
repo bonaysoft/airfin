@@ -1,6 +1,6 @@
 import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
-export * from '@bonaysoft/airfin-core/schema';
+export * from '@tftt/airfin-core/schema';
 
 export const users = sqliteTable('users', {
   id: text('id').primaryKey(),

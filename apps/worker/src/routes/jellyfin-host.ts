@@ -6,7 +6,7 @@ import {
   requireJellyfinAuth,
   resolveTargetUserId,
   deleteUserData,
-} from '@bonaysoft/airfin-core';
+} from '@tftt/airfin-core';
 import { asc, desc, eq } from 'drizzle-orm';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { toJellyfinUser } from '../auth';

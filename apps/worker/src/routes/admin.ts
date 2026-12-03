@@ -1,7 +1,7 @@
 import { asc, desc, eq } from 'drizzle-orm';
 import { Hono, type MiddlewareHandler } from 'hono';
 import { deleteSetting, maskSecret, upsertSetting } from '../config/runtime';
-import { deleteUserData, extractJellyfinAuth, syncAllLiveTv } from '@bonaysoft/airfin-core';
+import { deleteUserData, extractJellyfinAuth, syncAllLiveTv } from '@tftt/airfin-core';
 import { libraries, liveTvSources, playbackHistory, storageConfigs, syncState, userSessions, users } from '../db';
 import { GoogleDriveProvider } from '../storage/gdrive';
 import { MockStorageProvider } from '../storage/mock';

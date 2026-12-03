@@ -168,7 +168,7 @@ importers:
 
   apps/worker:
     dependencies:
-      '@bonaysoft/airfin-core':
+      '@tftt/airfin-core':
         specifier: workspace:*
         version: link:../../packages/core
       drizzle-orm:
