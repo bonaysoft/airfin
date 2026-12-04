@@ -1,4 +1,5 @@
 import type { JellyfinUser } from './context';
+import { toJellyfinUserId } from './user-ids';
 import type {
   LibraryRow,
   MediaFileRow,
@@ -7,7 +8,7 @@ import type {
   UserPlaybackRow,
 } from './schema';
 
-export function formatUserDto(
+export async function formatUserDto(
   user: JellyfinUser,
   serverId: string,
   configOverride?: Record<string, unknown> | null,
@@ -15,7 +16,7 @@ export function formatUserDto(
   return {
     Name: user.name,
     ServerId: serverId,
-    Id: user.id,
+    Id: await toJellyfinUserId(user.id),
     HasPassword: true,
     HasConfiguredPassword: true,
     HasConfiguredEasyPassword: false,

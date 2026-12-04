@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import type { Context, Hono } from 'hono';
-import { requireJellyfinAuth, resolveTargetUserId } from '../auth';
+import { requireJellyfinAuth } from '../auth';
+import { resolveTargetUserId } from '../user-ids';
 import type { JellyfinEnv, JellyfinUser } from '../context';
 import type { JellyfinDatabase } from '../db';
 import { formatBaseItemDto } from '../dto';
@@ -206,11 +207,11 @@ function parseIdsCsv(raw?: string): string[] {
 }
 
 export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
-  const resolveReqUserId = (c: Context<JellyfinEnv>): string | null => {
+  const resolveReqUserId = (c: Context<JellyfinEnv>): Promise<string | null> => {
     const currentUser = c.get('currentUser')!;
     const reqId =
       c.req.param('userId') || c.req.query('userId') || c.req.query('UserId') || currentUser.id;
-    return resolveTargetUserId(currentUser, reqId);
+    return resolveTargetUserId(c.get('auth'), currentUser, reqId);
   };
 
   // =========================================================
@@ -218,7 +219,7 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
   // =========================================================
 
   app.get('/displaypreferences/:prefId', requireJellyfinAuth, async (c) => {
-    const targetId = resolveReqUserId(c);
+    const targetId = await resolveReqUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
     const prefId = c.req.param('prefId') || 'usersettings';
     const client = c.req.query('client') || c.req.query('Client') || 'emby';
@@ -257,7 +258,7 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
   });
 
   app.post('/displaypreferences/:prefId', requireJellyfinAuth, async (c) => {
-    const targetId = resolveReqUserId(c);
+    const targetId = await resolveReqUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
     const prefId = c.req.param('prefId') || 'usersettings';
     const client = c.req.query('client') || c.req.query('Client') || 'emby';
@@ -289,7 +290,7 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
   });
 
   const handleSaveUserConfig = async (c: Context<JellyfinEnv>) => {
-    const targetId = resolveReqUserId(c);
+    const targetId = await resolveReqUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
     const now = new Date().toISOString();
@@ -325,7 +326,7 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
   // =========================================================
 
   app.get('/genres', requireJellyfinAuth, async (c) => {
-    const targetId = resolveReqUserId(c);
+    const targetId = await resolveReqUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
     const db = c.get('db');
     const targetUser = await c.get('auth').getUser(targetId);
@@ -382,7 +383,7 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
   });
 
   app.get('/persons', requireJellyfinAuth, async (c) => {
-    const targetId = resolveReqUserId(c);
+    const targetId = await resolveReqUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
     const db = c.get('db');
     const targetUser = await c.get('auth').getUser(targetId);
@@ -501,7 +502,7 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
   });
 
   const handleSuggestions = async (c: Context<JellyfinEnv>) => {
-    const targetId = resolveReqUserId(c);
+    const targetId = await resolveReqUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
     const db = c.get('db');
     const targetUser = await c.get('auth').getUser(targetId);
@@ -537,7 +538,7 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
   app.get('/users/:userId/items/suggestions', requireJellyfinAuth, handleSuggestions);
 
   app.get('/movies/recommendations', requireJellyfinAuth, async (c) => {
-    const targetId = resolveReqUserId(c);
+    const targetId = await resolveReqUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
     const db = c.get('db');
     const targetUser = await c.get('auth').getUser(targetId);
@@ -671,7 +672,7 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
   app.get('/playlists/:playlistId/items', requireJellyfinAuth, async (c) => {
     const playlistId = c.req.param('playlistId');
     if (!playlistId) return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
-    const targetId = resolveReqUserId(c);
+    const targetId = await resolveReqUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const { error } = await loadEditablePlaylist(c, playlistId);

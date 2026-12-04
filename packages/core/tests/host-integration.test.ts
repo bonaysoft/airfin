@@ -2,7 +2,7 @@ import { is } from 'drizzle-orm';
 import { getTableConfig, SQLiteTable } from 'drizzle-orm/sqlite-core';
 import { describe, expect, it } from 'vitest';
 import * as schema from '../src/schema';
-import { HOST_PASSWORD, HOST_TOKEN, HOST_USER, createHost } from './helpers/host';
+import { HOST_PASSWORD, HOST_TOKEN, HOST_USER, createHost, wireUserId } from './helpers/host';
 
 const movieFile = {
   storageId: 'host-drive',
@@ -66,7 +66,7 @@ describe('Jellyfin core mounted by a host', () => {
     };
     expect(body.AccessToken).toBe(HOST_TOKEN);
     expect(body.ServerId).toBe('host-server-id');
-    expect(body.User).toMatchObject({ Id: HOST_USER.id, Name: HOST_USER.name });
+    expect(body.User).toMatchObject({ Id: wireUserId(HOST_USER.id), Name: HOST_USER.name });
 
     const wrong = await host.req('/jellyfin/Users/AuthenticateByName', {
       method: 'POST',
@@ -77,7 +77,7 @@ describe('Jellyfin core mounted by a host', () => {
 
     const me = await host.authed('/jellyfin/Users/Me');
     expect(me.status).toBe(200);
-    expect(await me.json()).toMatchObject({ Id: HOST_USER.id, Name: HOST_USER.name });
+    expect(await me.json()).toMatchObject({ Id: wireUserId(HOST_USER.id), Name: HOST_USER.name });
 
     const anonymous = await host.req('/jellyfin/Users/Me', {
       headers: { 'X-Emby-Token': 'not-a-session' },
@@ -98,7 +98,7 @@ describe('Jellyfin core mounted by a host', () => {
       size: 1024,
     });
 
-    const itemRes = await host.authed(`/jellyfin/Users/${HOST_USER.id}/Items/${movie.id}`);
+    const itemRes = await host.authed(`/jellyfin/Users/${wireUserId(HOST_USER.id)}/Items/${movie.id}`);
     expect(itemRes.status).toBe(200);
     const item = (await itemRes.json()) as {
       MediaSources: Array<{
@@ -160,7 +160,7 @@ describe('Jellyfin core mounted by a host', () => {
     });
 
     const res = await host.authed(
-      `/jellyfin/Users/${HOST_USER.id}/Items?Recursive=true&IncludeItemTypes=Movie,Series,Season,Episode`,
+      `/jellyfin/Users/${wireUserId(HOST_USER.id)}/Items?Recursive=true&IncludeItemTypes=Movie,Series,Season,Episode`,
     );
     expect(res.status).toBe(200);
     const body = (await res.json()) as {

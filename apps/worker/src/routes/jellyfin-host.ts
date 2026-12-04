@@ -5,6 +5,7 @@ import {
   type JellyfinUser,
   requireJellyfinAuth,
   resolveTargetUserId,
+  toJellyfinUserId,
   deleteUserData,
 } from '@tftt/airfin-core';
 import { asc, desc, eq } from 'drizzle-orm';
@@ -51,11 +52,11 @@ const requireAdminUser = (c: Context<HostEnv>): JellyfinUser | null => {
   return u && u.isAdmin ? u : null;
 };
 
-const resolveRequestUserId = (c: Context<HostEnv>): string | null => {
+const resolveRequestUserId = (c: Context<HostEnv>): Promise<string | null> => {
   const currentUser = c.get('currentUser')!;
   const reqId =
     c.req.param('userId') || c.req.query('userId') || c.req.query('UserId') || currentUser.id;
-  return resolveTargetUserId(currentUser, reqId);
+  return resolveTargetUserId(c.get('auth'), currentUser, reqId);
 };
 
 // Jellyfin endpoints that belong to the standalone server rather than the core: its users,
@@ -119,7 +120,7 @@ export function createJellyfinHostRoutes(options?: ServiceOptions): Hono<HostEnv
 
   const handleChangePassword = async (c: Context<HostEnv>) => {
     const currentUser = c.get('currentUser')!;
-    const targetId = resolveRequestUserId(c);
+    const targetId = await resolveRequestUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const body = (await c.req.json().catch(() => ({}))) as {
@@ -164,7 +165,7 @@ export function createJellyfinHostRoutes(options?: ServiceOptions): Hono<HostEnv
     const db = c.get('services').db;
     const allUsers = await db.select().from(users).orderBy(asc(users.username));
     const serverId = c.get('server').id;
-    return c.json(allUsers.map((u) => formatUserDto(toJellyfinUser(u), serverId)));
+    return c.json(await Promise.all(allUsers.map((u) => formatUserDto(toJellyfinUser(u), serverId))));
   });
 
   // Create a new user (Dashboard -> Users -> Add)
@@ -197,7 +198,7 @@ export function createJellyfinHostRoutes(options?: ServiceOptions): Hono<HostEnv
       updatedAt: now,
     };
     await db.insert(users).values(newUser);
-    return c.json(formatUserDto(toJellyfinUser(newUser), c.get('server').id));
+    return c.json(await formatUserDto(toJellyfinUser(newUser), c.get('server').id));
   });
 
   // Update user name (Dashboard -> Users -> Edit)
@@ -327,9 +328,9 @@ export function createJellyfinHostRoutes(options?: ServiceOptions): Hono<HostEnv
       .limit(50);
 
     return c.json(
-      rows.map(({ session, user }) => ({
+      await Promise.all(rows.map(async ({ session, user }) => ({
         Id: session.token.slice(0, 16),
-        UserId: user.id,
+        UserId: await toJellyfinUserId(user.id),
         UserName: user.username,
         Client: session.client,
         DeviceName: session.deviceName,
@@ -338,7 +339,7 @@ export function createJellyfinHostRoutes(options?: ServiceOptions): Hono<HostEnv
         LastActivityDate: session.lastActiveAt,
         IsActive: true,
         SupportsRemoteControl: false,
-      })),
+      }))),
     );
   });
 

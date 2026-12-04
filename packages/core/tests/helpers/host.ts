@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { generateSQLiteDrizzleJson, generateSQLiteMigration } from 'drizzle-kit/api';
 import { drizzle } from 'drizzle-orm/d1';
@@ -11,8 +12,9 @@ import * as schema from '../../src/schema';
 import type { StorageProvider, StorageRegistry } from '../../src/storage';
 import { createSqliteD1 } from './d1';
 
+// A Better Auth style id: 32 mixed-case base62 chars, not a Guid.
 export const HOST_USER: JellyfinUser = {
-  id: 'host-user-1',
+  id: 'Xq7LbN2pR9sKdT4vW1yZ0aBcEfGhJmUo',
   name: 'alice',
   isAdmin: false,
   allowedLibraryIds: null,
@@ -20,21 +22,36 @@ export const HOST_USER: JellyfinUser = {
 export const HOST_PASSWORD = 'alice-password';
 export const HOST_TOKEN = 'host-session-token';
 
-// A host that keeps one user and one session in memory.
-function createFakeAuth(): AuthAdapter {
+// The id a Jellyfin client sees for a non-Guid host id: the first 16 bytes of its SHA-256.
+export function wireUserId(hostId: string): string {
+  return createHash('sha256').update(hostId).digest('hex').slice(0, 32);
+}
+
+export interface HostAccount {
+  user: JellyfinUser;
+  password: string;
+  token: string;
+}
+
+const DEFAULT_ACCOUNTS: HostAccount[] = [
+  { user: HOST_USER, password: HOST_PASSWORD, token: HOST_TOKEN },
+];
+
+// A host that keeps its users and their sessions in memory.
+function createFakeAuth(accounts: HostAccount[]): AuthAdapter {
   return {
     async authenticateByName({ username, password }) {
-      if (username !== HOST_USER.name || password !== HOST_PASSWORD) return null;
-      return { user: HOST_USER, accessToken: HOST_TOKEN };
+      const account = accounts.find((a) => a.user.name === username && a.password === password);
+      return account ? { user: account.user, accessToken: account.token } : null;
     },
     async authenticateToken(token) {
-      return token === HOST_TOKEN ? HOST_USER : null;
+      return accounts.find((a) => a.token === token)?.user ?? null;
     },
     async getUser(userId) {
-      return userId === HOST_USER.id ? HOST_USER : null;
+      return accounts.find((a) => a.user.id === userId)?.user ?? null;
     },
     async listUsers() {
-      return [HOST_USER];
+      return accounts.map((a) => a.user);
     },
   };
 }
@@ -61,7 +78,11 @@ async function createSchema(sqlite: DatabaseSync): Promise<void> {
   }
 }
 
-export async function createHost(options: { basePath: string; tmdbFetch?: typeof fetch }) {
+export async function createHost(options: {
+  basePath: string;
+  tmdbFetch?: typeof fetch;
+  accounts?: HostAccount[];
+}) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec('PRAGMA foreign_keys = ON;');
   await createSchema(sqlite);
@@ -76,7 +97,7 @@ export async function createHost(options: { basePath: string; tmdbFetch?: typeof
   };
   const tmdb = new TmdbClient({ apiKey: 'tmdb-test-key', cache, fetchFn: tmdbFetch });
   const storage = createFakeStorage('host-drive');
-  const auth = createFakeAuth();
+  const auth = createFakeAuth(options.accounts ?? DEFAULT_ACCOUNTS);
 
   const app = createJellyfinApp({
     basePath: options.basePath,
@@ -106,10 +127,10 @@ export async function createHost(options: { basePath: string; tmdbFetch?: typeof
 
   const req = (path: string, init?: RequestInit) =>
     app.fetch(new Request(`http://host.test${path}`, init));
-  const authed = (path: string, init?: RequestInit) =>
+  const authed = (path: string, init?: RequestInit, token = HOST_TOKEN) =>
     req(path, {
       ...init,
-      headers: { ...(init?.headers ?? {}), 'X-Emby-Token': HOST_TOKEN },
+      headers: { ...(init?.headers ?? {}), 'X-Emby-Token': token },
     });
 
   return { app, db, catalog, addLibrary, req, authed, tmdbCalls };
