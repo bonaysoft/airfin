@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { toJellyfinUserId } from '@tftt/airfin-core';
 import { describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/utils/crypto';
 import { createTestEnv } from './helpers/test-env';
@@ -61,7 +62,7 @@ describe('Moving the Jellyfin tables to the jf_ prefix', () => {
     // The session issued before the migration still signs the user in.
     const me = await req('/Users/Me', { headers: auth });
     expect(me.status).toBe(200);
-    expect(await me.json()).toMatchObject({ Id: 'u-alice', Name: 'alice' });
+    expect(await me.json()).toMatchObject({ Id: await toJellyfinUserId('u-alice'), Name: 'alice' });
 
     const login = await req('/Users/AuthenticateByName', {
       method: 'POST',

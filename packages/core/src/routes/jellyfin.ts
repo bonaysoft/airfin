@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
-import { canAccessLibrary, extractJellyfinAuth, requireJellyfinAuth, resolveTargetUserId } from '../auth';
+import { canAccessLibrary, extractJellyfinAuth, requireJellyfinAuth } from '../auth';
+import { resolveTargetUserId, toJellyfinUserId } from '../user-ids';
 import type { JellyfinEnv, JellyfinServerInfo, JellyfinUser } from '../context';
 import type { JellyfinDatabase } from '../db';
 import {
@@ -325,10 +326,10 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     const serverId = c.get('server').id;
     const configOverride = await loadUserConfigOverride(c.get('db'), user.id);
     return c.json({
-      User: formatUserDto(user, serverId, configOverride),
+      User: await formatUserDto(user, serverId, configOverride),
       SessionInfo: {
         Id: accessToken.slice(0, 16),
-        UserId: user.id,
+        UserId: await toJellyfinUserId(user.id),
         UserName: user.name,
         Client: clientInfo.client ?? 'Unknown',
         DeviceName: clientInfo.device ?? 'Unknown',
@@ -345,19 +346,19 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
   app.get('/users/me', requireJellyfinAuth, async (c) => {
     const user = c.get('currentUser')!;
     const configOverride = await loadUserConfigOverride(c.get('db'), user.id);
-    return c.json(formatUserDto(user, c.get('server').id, configOverride));
+    return c.json(await formatUserDto(user, c.get('server').id, configOverride));
   });
 
   app.get('/users/:userId', requireJellyfinAuth, async (c) => {
     const currentUser = c.get('currentUser')!;
-    const targetId = resolveTargetUserId(currentUser, c.req.param('userId'));
+    const targetId = await resolveTargetUserId(c.get('auth'), currentUser, c.req.param('userId'));
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const user = await c.get('auth').getUser(targetId);
     if (!user) return c.json({ error: 'User not found' }, 404);
 
     const configOverride = await loadUserConfigOverride(c.get('db'), user.id);
-    return c.json(formatUserDto(user, c.get('server').id, configOverride));
+    return c.json(await formatUserDto(user, c.get('server').id, configOverride));
   });
 
 
@@ -365,14 +366,14 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
   // Libraries & Browsing
   // =========================================================
 
-  const resolveRequestUserId = (c: Context<JellyfinEnv>): string | null => {
+  const resolveRequestUserId = (c: Context<JellyfinEnv>): Promise<string | null> => {
     const currentUser = c.get('currentUser')!;
     const reqId = c.req.param('userId') || c.req.query('userId') || c.req.query('UserId') || currentUser.id;
-    return resolveTargetUserId(currentUser, reqId);
+    return resolveTargetUserId(c.get('auth'), currentUser, reqId);
   };
 
   const handleGetViews = async (c: Context<JellyfinEnv>) => {
-    const targetId = resolveRequestUserId(c);
+    const targetId = await resolveRequestUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const db = c.get('db');
@@ -445,7 +446,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
 
   // Must be registered BEFORE /users/:userId/items/:itemId and /items/:itemId
   const handleGetLatest = async (c: Context<JellyfinEnv>) => {
-    const targetId = resolveRequestUserId(c);
+    const targetId = await resolveRequestUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const db = c.get('db');
@@ -519,7 +520,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
 
   // Must be registered BEFORE /users/:userId/items/:itemId
   const handleGetResume = async (c: Context<JellyfinEnv>) => {
-    const targetId = resolveRequestUserId(c);
+    const targetId = await resolveRequestUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const db = c.get('db');
@@ -599,7 +600,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
   app.get('/useritems/resume', requireJellyfinAuth, handleGetResume);
 
   const handleGetItems = async (c: Context<JellyfinEnv>) => {
-    const targetId = resolveRequestUserId(c);
+    const targetId = await resolveRequestUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const db = c.get('db');
@@ -1008,7 +1009,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
   });
 
   const handleGetFilters = async (c: Context<JellyfinEnv>) => {
-    const targetId = resolveRequestUserId(c);
+    const targetId = await resolveRequestUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
     const db = c.get('db');
     const targetUser = await c.get('auth').getUser(targetId);
@@ -1079,7 +1080,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
   app.get('/items/filters2', requireJellyfinAuth, handleGetFilters);
 
   const handleGetItemDetail = async (c: Context<JellyfinEnv>) => {
-    const targetId = resolveRequestUserId(c);
+    const targetId = await resolveRequestUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const db = c.get('db');
@@ -1272,7 +1273,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
   app.get('/items/:itemId', requireJellyfinAuth, handleGetItemDetail);
 
   app.get('/items/:itemId/ancestors', requireJellyfinAuth, async (c) => {
-    const targetId = resolveRequestUserId(c);
+    const targetId = await resolveRequestUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
     const itemId = c.req.param('itemId');
     if (!itemId) return c.json([]);
@@ -1304,7 +1305,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
   });
 
   app.get('/items/:itemId/similar', requireJellyfinAuth, async (c) => {
-    const targetId = resolveRequestUserId(c);
+    const targetId = await resolveRequestUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
     const itemId = c.req.param('itemId');
     if (!itemId) return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
@@ -1364,7 +1365,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
   app.get('/shows/nextup', requireJellyfinAuth, async (c) => {
     const currentUser = c.get('currentUser')!;
     const reqUserId = c.req.query('UserId') || c.req.query('userId');
-    const targetId = resolveTargetUserId(currentUser, reqUserId);
+    const targetId = await resolveTargetUserId(c.get('auth'), currentUser, reqUserId);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const db = c.get('db');
@@ -1485,7 +1486,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
   app.get('/shows/:seriesId/seasons', requireJellyfinAuth, async (c) => {
     const currentUser = c.get('currentUser')!;
     const reqUserId = c.req.query('UserId') || c.req.query('userId');
-    const targetId = resolveTargetUserId(currentUser, reqUserId);
+    const targetId = await resolveTargetUserId(c.get('auth'), currentUser, reqUserId);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const db = c.get('db');
@@ -1535,7 +1536,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
   app.get('/shows/:seriesId/episodes', requireJellyfinAuth, async (c) => {
     const currentUser = c.get('currentUser')!;
     const reqUserId = c.req.query('UserId') || c.req.query('userId');
-    const targetId = resolveTargetUserId(currentUser, reqUserId);
+    const targetId = await resolveTargetUserId(c.get('auth'), currentUser, reqUserId);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const db = c.get('db');
@@ -2084,7 +2085,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
   });
 
   const handleMarkPlayed = async (c: Context<JellyfinEnv>) => {
-    const targetId = resolveRequestUserId(c);
+    const targetId = await resolveRequestUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const itemId = c.req.param('itemId');
@@ -2148,7 +2149,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
   };
 
   const handleUnmarkPlayed = async (c: Context<JellyfinEnv>) => {
-    const targetId = resolveRequestUserId(c);
+    const targetId = await resolveRequestUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const itemId = c.req.param('itemId');
@@ -2189,7 +2190,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
 
   // Favorites (Add / Remove)
   const setFavoriteState = async (c: Context<JellyfinEnv>, isFavorite: boolean) => {
-    const targetId = resolveRequestUserId(c);
+    const targetId = await resolveRequestUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
 
     const itemId = c.req.param('itemId');

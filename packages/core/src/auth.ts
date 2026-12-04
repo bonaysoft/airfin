@@ -64,16 +64,3 @@ export function canAccessLibrary(user: JellyfinUser, libraryId: string): boolean
   if (user.allowedLibraryIds === null) return true;
   return user.allowedLibraryIds.includes(libraryId);
 }
-
-export function resolveTargetUserId(
-  currentUser: JellyfinUser,
-  requestedUserId?: string,
-): string | null {
-  if (!requestedUserId || requestedUserId.toLowerCase() === 'me') {
-    return currentUser.id;
-  }
-  if (requestedUserId === currentUser.id || currentUser.isAdmin) {
-    return requestedUserId;
-  }
-  return null;
-}

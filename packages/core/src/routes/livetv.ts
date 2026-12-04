@@ -1,6 +1,7 @@
 import { asc, eq } from 'drizzle-orm';
 import type { Context, Hono } from 'hono';
-import { requireJellyfinAuth, resolveTargetUserId } from '../auth';
+import { requireJellyfinAuth } from '../auth';
+import { resolveTargetUserId, toJellyfinUserId } from '../user-ids';
 import type { JellyfinEnv } from '../context';
 import type { JellyfinDatabase } from '../db';
 import { generateId } from '../ids';
@@ -190,11 +191,11 @@ export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
     return Boolean(user?.isAdmin);
   };
 
-  const resolveReqUserId = (c: Context<JellyfinEnv>): string | null => {
+  const resolveReqUserId = (c: Context<JellyfinEnv>): Promise<string | null> => {
     const currentUser = c.get('currentUser')!;
     const reqId =
       c.req.param('userId') || c.req.query('userId') || c.req.query('UserId') || currentUser.id;
-    return resolveTargetUserId(currentUser, reqId);
+    return resolveTargetUserId(c.get('auth'), currentUser, reqId);
   };
 
   const emptyPaged = (c: Context<JellyfinEnv>) =>
@@ -351,7 +352,7 @@ export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
     return c.json({
       Services: [],
       IsEnabled: chs.length > 0,
-      EnabledUsers: allUsers.map((u) => u.id),
+      EnabledUsers: await Promise.all(allUsers.map((u) => toJellyfinUserId(u.id))),
     });
   });
 
@@ -379,7 +380,7 @@ export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
   });
 
   app.get('/livetv/channels', requireJellyfinAuth, async (c) => {
-    const targetId = resolveReqUserId(c);
+    const targetId = await resolveReqUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
     const db = c.get('db');
 
@@ -450,7 +451,7 @@ export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
   });
 
   app.get('/livetv/channels/:channelId', requireJellyfinAuth, async (c) => {
-    const targetId = resolveReqUserId(c);
+    const targetId = await resolveReqUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
     const channelId = c.req.param('channelId');
     const db = c.get('db');

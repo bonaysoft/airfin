@@ -4,7 +4,6 @@ export {
   extractJellyfinAuth,
   parseMediaBrowserHeader,
   requireJellyfinAuth,
-  resolveTargetUserId,
 } from './auth';
 export { MemoryCache, type CacheStore } from './cache';
 export {
@@ -39,4 +38,5 @@ export {
 } from './plugins/registry';
 export type * from './plugins/types';
 export type { PlayTarget, StorageProvider, StorageRegistry } from './storage';
+export { parseGuid, resolveTargetUserId, toJellyfinUserId } from './user-ids';
 export { deleteUserData } from './users';
