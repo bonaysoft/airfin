@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, count, desc, eq, inArray, isNull, or } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 import { canAccessLibrary, extractJellyfinAuth, requireJellyfinAuth } from '../auth';
 import { resolveTargetUserId, toJellyfinUserId } from '../user-ids';
@@ -11,24 +11,25 @@ import {
   formatUserDto,
 } from '../dto';
 import { generateId } from '../ids';
+import { heldItem, liveItem, loadExternalIds, loadItemNames, mediaTypeOf } from '../items';
 import { buildTmdbImageUrl } from '../media/tmdb';
 import { renderPluginSvg } from '../plugins/artwork';
 import {
   customListItems,
   customLists,
   libraries,
-  liveTvChannels,
-  liveTvPrograms,
-  liveTvSources,
   mediaFiles,
   mediaItems,
   mediaSubtitles,
   userPlayback,
+  type CollectionType,
+  type ItemType,
   type MediaFileRow,
   type MediaItemRow,
   type MediaSubtitleRow,
   type UserPlaybackRow,
 } from '../schema';
+import { liveTvChannels, liveTvPrograms, liveTvSources } from '../livetv/schema';
 import {
   decodeGenreId,
   decodePersonId,
@@ -127,6 +128,135 @@ function chunkArray<T>(arr: T[], size: number): T[][] {
   return out;
 }
 
+function canAccessItem(user: JellyfinUser, item: { libraryId: string | null }): boolean {
+  return item.libraryId === null || canAccessLibrary(user, item.libraryId);
+}
+
+// What a Latest request lists when the client names no item types.
+const LATEST_TYPES: Record<CollectionType, ItemType[]> = {
+  movies: ['Movie'],
+  tvshows: ['Series'],
+  music: ['MusicAlbum'],
+  books: ['Book', 'AudioBook'],
+};
+
+const NAMED_TYPES: ReadonlySet<ItemType> = new Set(['Audio', 'MusicAlbum', 'Season', 'Episode']);
+
+function parseMediaTypes(c: Context<JellyfinEnv>): Set<string> {
+  return new Set(
+    (c.req.query('MediaTypes') || c.req.query('mediaTypes') || '')
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean),
+  );
+}
+
+// A folder has no media type, so a request that names media types leaves it out.
+function matchesMediaTypes(mediaTypes: Set<string>, type: ItemType): boolean {
+  if (mediaTypes.size === 0) return true;
+  const mediaType = mediaTypeOf(type);
+  return mediaType !== undefined && mediaTypes.has(mediaType.toLowerCase());
+}
+
+function parseIdList(c: Context<JellyfinEnv>, name: string): string[] {
+  return (c.req.query(name) || c.req.query(name.charAt(0).toLowerCase() + name.slice(1)) || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+// What a list response shows of each row's parent and root: their titles, and the album's
+// cover for a track.
+async function loadNameOptions(
+  db: JellyfinDatabase,
+  rows: MediaItemRow[],
+): Promise<
+  (item: MediaItemRow) => { parentName?: string; rootName?: string; parentImagePath?: string }
+> {
+  const named = rows.filter((r) => NAMED_TYPES.has(r.type));
+  const names = await loadItemNames(
+    db,
+    named.flatMap((r) => [r.parentId, r.rootId]),
+  );
+  return (item) => {
+    if (!NAMED_TYPES.has(item.type)) return {};
+    const parent = item.parentId ? names.get(item.parentId) : undefined;
+    return {
+      parentName: parent?.title,
+      rootName: item.rootId ? names.get(item.rootId)?.title : undefined,
+      parentImagePath: item.type === 'Audio' ? parent?.posterPath : undefined,
+    };
+  };
+}
+
+function sortItems(
+  rows: MediaItemRow[],
+  sortKeys: string[],
+  descending: boolean,
+  playbackMap: Map<string, UserPlaybackRow>,
+): void {
+  const randomKeys = new Map(rows.map((r) => [r.id, Math.random()]));
+  const compareByKey = (key: string, a: MediaItemRow, b: MediaItemRow): number => {
+    switch (key) {
+      case 'sortname':
+      case 'name':
+        return a.sortTitle.localeCompare(b.sortTitle);
+      case 'datecreated':
+      case 'dateadded':
+        return (a.addedAt ?? 0) - (b.addedAt ?? 0);
+      case 'premieredate':
+        return (a.premiereDate ?? '').localeCompare(b.premiereDate ?? '') || (a.year ?? 0) - (b.year ?? 0);
+      case 'productionyear':
+        return (a.year ?? 0) - (b.year ?? 0);
+      case 'communityrating':
+        return (a.communityRating ?? 0) - (b.communityRating ?? 0);
+      case 'parentindexnumber':
+        return (a.parentIndexNumber ?? 0) - (b.parentIndexNumber ?? 0);
+      case 'indexnumber':
+        return (a.indexNumber ?? 0) - (b.indexNumber ?? 0);
+      case 'album':
+        return a.sortTitle.localeCompare(b.sortTitle);
+      case 'random':
+        return (randomKeys.get(a.id) ?? 0) - (randomKeys.get(b.id) ?? 0);
+      case 'dateplayed':
+        return (
+          (playbackMap.get(a.id)?.lastPlayedAt ?? 0) - (playbackMap.get(b.id)?.lastPlayedAt ?? 0)
+        );
+      case 'playcount':
+        return (playbackMap.get(a.id)?.playCount ?? 0) - (playbackMap.get(b.id)?.playCount ?? 0);
+      default:
+        return 0;
+    }
+  };
+  const dir = descending ? -1 : 1;
+  rows.sort((a, b) => {
+    for (const key of sortKeys) {
+      const cmp = compareByKey(key, a, b);
+      if (cmp !== 0) return cmp * dir;
+    }
+    return a.sortTitle.localeCompare(b.sortTitle) * dir;
+  });
+}
+
+async function upsertPlayback(
+  db: JellyfinDatabase,
+  userId: string,
+  itemId: string,
+  values: Omit<
+    typeof userPlayback.$inferInsert,
+    'userId' | 'itemId' | 'createdAt' | 'updatedAt' | 'deletedAt'
+  >,
+): Promise<void> {
+  const now = Date.now();
+  await db
+    .insert(userPlayback)
+    .values({ userId, itemId, createdAt: now, updatedAt: now, ...values })
+    .onConflictDoUpdate({
+      target: [userPlayback.userId, userPlayback.itemId],
+      set: { ...values, updatedAt: now, deletedAt: null },
+    });
+}
+
 async function loadPlaybackMap(
   db: JellyfinDatabase,
   userId: string,
@@ -138,7 +268,13 @@ async function loadPlaybackMap(
     const rows = await db
       .select()
       .from(userPlayback)
-      .where(and(eq(userPlayback.userId, userId), inArray(userPlayback.itemId, chunk)));
+      .where(
+        and(
+          eq(userPlayback.userId, userId),
+          inArray(userPlayback.itemId, chunk),
+          isNull(userPlayback.deletedAt),
+        ),
+      );
     for (const r of rows) {
       map.set(r.itemId, r);
     }
@@ -162,13 +298,13 @@ async function loadFilesAndSubtitles(
     const files = await db
       .select()
       .from(mediaFiles)
-      .where(inArray(mediaFiles.mediaItemId, chunk));
+      .where(and(inArray(mediaFiles.itemId, chunk), isNull(mediaFiles.deletedAt)));
 
     for (const f of files) {
       fileIds.push(f.id);
-      const list = filesByItem.get(f.mediaItemId) ?? [];
+      const list = filesByItem.get(f.itemId) ?? [];
       list.push(f);
-      filesByItem.set(f.mediaItemId, list);
+      filesByItem.set(f.itemId, list);
     }
   }
 
@@ -176,13 +312,13 @@ async function loadFilesAndSubtitles(
     const subs = await db
       .select()
       .from(mediaSubtitles)
-      .where(inArray(mediaSubtitles.mediaFileId, chunk))
+      .where(and(inArray(mediaSubtitles.fileId, chunk), isNull(mediaSubtitles.deletedAt)))
       .orderBy(asc(mediaSubtitles.fileName));
     for (const s of subs) {
-      if (!s.mediaFileId) continue;
-      const list = subsByFile.get(s.mediaFileId) ?? [];
+      if (!s.fileId) continue;
+      const list = subsByFile.get(s.fileId) ?? [];
       list.push(s);
-      subsByFile.set(s.mediaFileId, list);
+      subsByFile.set(s.fileId, list);
     }
   }
 
@@ -199,20 +335,20 @@ async function loadUnplayedCountMap(
   const seasonIds = items.filter((i) => i.type === 'Season').map((i) => i.id);
   if (seriesIds.length === 0 && seasonIds.length === 0) return counts;
 
-  const episodes: Array<{ id: string; seriesId: string | null; seasonId: string | null }> = [];
+  const episodes: Array<{ id: string; rootId: string | null; parentId: string | null }> = [];
   for (const chunk of chunkArray(seriesIds, D1_IN_CHUNK_SIZE)) {
     const rows = await db
-      .select({ id: mediaItems.id, seriesId: mediaItems.seriesId, seasonId: mediaItems.seasonId })
+      .select({ id: mediaItems.id, rootId: mediaItems.rootId, parentId: mediaItems.parentId })
       .from(mediaItems)
-      .where(and(eq(mediaItems.type, 'Episode'), inArray(mediaItems.seriesId, chunk)));
+      .where(and(heldItem, eq(mediaItems.type, 'Episode'), inArray(mediaItems.rootId, chunk)));
     episodes.push(...rows);
   }
   const seenEpIds = new Set(episodes.map((e) => e.id));
   for (const chunk of chunkArray(seasonIds, D1_IN_CHUNK_SIZE)) {
     const rows = await db
-      .select({ id: mediaItems.id, seriesId: mediaItems.seriesId, seasonId: mediaItems.seasonId })
+      .select({ id: mediaItems.id, rootId: mediaItems.rootId, parentId: mediaItems.parentId })
       .from(mediaItems)
-      .where(and(eq(mediaItems.type, 'Episode'), inArray(mediaItems.seasonId, chunk)));
+      .where(and(heldItem, eq(mediaItems.type, 'Episode'), inArray(mediaItems.parentId, chunk)));
     for (const r of rows) {
       if (!seenEpIds.has(r.id)) {
         seenEpIds.add(r.id);
@@ -233,24 +369,24 @@ async function loadUnplayedCountMap(
 
   for (const ep of episodes) {
     if (pbMap.get(ep.id)?.isPlayed) continue;
-    if (ep.seriesId && counts.has(ep.seriesId)) {
-      counts.set(ep.seriesId, (counts.get(ep.seriesId) ?? 0) + 1);
+    if (ep.rootId && counts.has(ep.rootId)) {
+      counts.set(ep.rootId, (counts.get(ep.rootId) ?? 0) + 1);
     }
-    if (ep.seasonId && counts.has(ep.seasonId)) {
-      counts.set(ep.seasonId, (counts.get(ep.seasonId) ?? 0) + 1);
+    if (ep.parentId && counts.has(ep.parentId)) {
+      counts.set(ep.parentId, (counts.get(ep.parentId) ?? 0) + 1);
     }
   }
   return counts;
 }
 
 async function getPermittedLibraryIds(db: JellyfinDatabase, user: JellyfinUser): Promise<string[]> {
-  const allLibs = await db.select().from(libraries);
+  const allLibs = await db.select().from(libraries).where(isNull(libraries.deletedAt));
   const allowed = user.allowedLibraryIds;
   if (allowed === null) return allLibs.map((l) => l.id);
   return allLibs.filter((l) => allowed.includes(l.id)).map((l) => l.id);
 }
 
-export function createJellyfinRoutes(): Hono<JellyfinEnv> {
+export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<JellyfinEnv> {
   const app = new Hono<JellyfinEnv>();
 
   // =========================================================
@@ -380,7 +516,11 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     const targetUser = await c.get('auth').getUser(targetId);
     if (!targetUser) return c.json({ error: 'User not found' }, 404);
 
-    const allLibs = await db.select().from(libraries).orderBy(asc(libraries.name));
+    const allLibs = await db
+      .select()
+      .from(libraries)
+      .where(isNull(libraries.deletedAt))
+      .orderBy(asc(libraries.name));
     const allowed = targetUser.allowedLibraryIds;
     const visibleLibs =
       allowed === null ? allLibs : allLibs.filter((lib) => allowed.includes(lib.id));
@@ -392,7 +532,8 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
 
     const allLists = await db
       .select({ kind: customLists.kind, ownerUserId: customLists.ownerUserId })
-      .from(customLists);
+      .from(customLists)
+      .where(isNull(customLists.deletedAt));
     const hasBoxSets = allLists.some((l) => l.kind === 'BoxSet');
     const hasPlaylists = allLists.some(
       (l) => l.kind === 'Playlist' && (l.ownerUserId === targetId || !l.ownerUserId),
@@ -419,19 +560,22 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       );
     }
 
-    const liveChannels = await db
-      .select({ id: liveTvChannels.id })
-      .from(liveTvChannels)
-      .limit(1);
-    if (liveChannels.length > 0) {
-      items.push(
-        formatVirtualCollectionFolderDto(
-          VIRTUAL_LIVETV_VIEW_ID,
-          'Live TV',
-          'livetv',
-          serverId,
-        ),
-      );
+    if (options.liveTv) {
+      const liveChannels = await db
+        .select({ id: liveTvChannels.id })
+        .from(liveTvChannels)
+        .where(isNull(liveTvChannels.deletedAt))
+        .limit(1);
+      if (liveChannels.length > 0) {
+        items.push(
+          formatVirtualCollectionFolderDto(
+            VIRTUAL_LIVETV_VIEW_ID,
+            'Live TV',
+            'livetv',
+            serverId,
+          ),
+        );
+      }
     }
 
     return c.json({
@@ -467,15 +611,28 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       : permittedLibs;
     if (targetLibs.length === 0) return c.json([]);
 
-    const types = includeTypesParam
-      ? includeTypesParam.split(',').map((t) => t.trim())
-      : ['Movie', 'Series'];
+    let defaultTypes: ItemType[] = ['Movie', 'Series', 'MusicAlbum'];
+    if (parentId) {
+      const [lib] = await db
+        .select({ collectionType: libraries.collectionType })
+        .from(libraries)
+        .where(and(eq(libraries.id, parentId), isNull(libraries.deletedAt)))
+        .limit(1);
+      if (lib) defaultTypes = LATEST_TYPES[lib.collectionType];
+    }
+    const mediaTypes = parseMediaTypes(c);
+    const types = (
+      includeTypesParam
+        ? (includeTypesParam.split(',').map((t) => t.trim()) as ItemType[])
+        : defaultTypes
+    ).filter((t) => matchesMediaTypes(mediaTypes, t));
+    if (types.length === 0) return c.json([]);
 
     const rows = await db
       .select()
       .from(mediaItems)
-      .where(and(inArray(mediaItems.libraryId, targetLibs), inArray(mediaItems.type, types)))
-      .orderBy(desc(mediaItems.dateAdded))
+      .where(and(heldItem, inArray(mediaItems.libraryId, targetLibs), inArray(mediaItems.type, types)))
+      .orderBy(desc(mediaItems.addedAt))
       .limit(limit);
 
     const playbackMap = await loadPlaybackMap(
@@ -484,6 +641,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       rows.map((r) => r.id),
     );
     const unplayedMap = await loadUnplayedCountMap(db, targetId, rows);
+    const nameOptions = await loadNameOptions(db, rows);
     const serverId = c.get('server').id;
     const token = c.get('authToken');
 
@@ -494,6 +652,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
           serverId,
           playback: playbackMap.get(item.id),
           unplayedItemCount: unplayedMap.get(item.id),
+          ...nameOptions(item),
           token,
         }),
       ),
@@ -535,15 +694,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     const startIndex = Math.max(0, Number(c.req.query('StartIndex') || c.req.query('startIndex') || 0));
     const limit = Math.min(100, Math.max(1, Number(c.req.query('Limit') || c.req.query('limit') || 20)));
     const parentId = c.req.query('ParentId') || c.req.query('parentId');
-    const mediaTypes = (c.req.query('MediaTypes') || c.req.query('mediaTypes') || '')
-      .split(',')
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
-
-    // Airfin only serves video media; non-video resume queries (Audio/Book) return empty
-    if (mediaTypes.length > 0 && !mediaTypes.includes('video')) {
-      return c.json({ Items: [], TotalRecordCount: 0, StartIndex: startIndex });
-    }
+    const mediaTypes = parseMediaTypes(c);
 
     const playRows = await db
       .select({
@@ -556,27 +707,25 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
         and(
           eq(userPlayback.userId, targetId),
           eq(userPlayback.isPlayed, false),
+          isNull(userPlayback.deletedAt),
+          heldItem,
           inArray(mediaItems.libraryId, permittedLibs),
         ),
       )
       .orderBy(desc(userPlayback.lastPlayedAt));
 
     const filtered = playRows.filter(
-      (r) => r.playback.positionTicks > 0 && (!parentId || r.item.libraryId === parentId),
+      (r) =>
+        r.playback.positionTicks > 0 &&
+        matchesMediaTypes(mediaTypes, r.item.type) &&
+        (!parentId || r.item.libraryId === parentId),
     );
 
     const paged = filtered.slice(startIndex, startIndex + limit);
-    const seriesIds = Array.from(
-      new Set(paged.map((p) => p.item.seriesId).filter((id): id is string => Boolean(id))),
+    const nameOptions = await loadNameOptions(
+      db,
+      paged.map((p) => p.item),
     );
-    const seriesMap = new Map<string, string>();
-    if (seriesIds.length > 0) {
-      const seriesRows = await db
-        .select()
-        .from(mediaItems)
-        .where(inArray(mediaItems.id, seriesIds));
-      for (const s of seriesRows) seriesMap.set(s.id, s.title);
-    }
 
     const serverId = c.get('server').id;
     const token = c.get('authToken');
@@ -587,7 +736,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
           item,
           serverId,
           playback,
-          seriesName: item.seriesId ? seriesMap.get(item.seriesId) : undefined,
+          ...nameOptions(item),
           token,
         }),
       ),
@@ -613,16 +762,9 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     }
 
     const parentId = c.req.query('ParentId') || c.req.query('parentId');
-    const mediaTypes = (c.req.query('MediaTypes') || c.req.query('mediaTypes') || '')
-      .split(',')
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
+    const mediaTypes = parseMediaTypes(c);
     const startIndex = Math.max(0, Number(c.req.query('StartIndex') || c.req.query('startIndex') || 0));
     const limit = Math.min(200, Math.max(1, Number(c.req.query('Limit') || c.req.query('limit') || 50)));
-
-    if (mediaTypes.length > 0 && !mediaTypes.includes('video')) {
-      return c.json({ Items: [], TotalRecordCount: 0, StartIndex: startIndex });
-    }
 
     const recursive =
       (c.req.query('Recursive') || c.req.query('recursive') || '').toLowerCase() === 'true';
@@ -651,9 +793,21 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
+    const albumArtistIds = [
+      ...parseIdList(c, 'AlbumArtistIds'),
+      ...parseIdList(c, 'ArtistIds'),
+      ...parseIdList(c, 'ContributingArtistIds'),
+    ];
+    const albumIds = parseIdList(c, 'AlbumIds');
     const rawSortBy = c.req.query('SortBy') || c.req.query('sortBy');
-    const sortBy = (rawSortBy || 'SortName').toLowerCase();
-    const sortOrder = (c.req.query('SortOrder') || c.req.query('sortOrder') || 'Ascending').toLowerCase();
+    const sortKeys = (rawSortBy || 'SortName')
+      .split(',')
+      .map((k) => k.trim().toLowerCase())
+      .filter(Boolean);
+    const sortOrder = (c.req.query('SortOrder') || c.req.query('sortOrder') || 'Ascending')
+      .split(',')[0]!
+      .trim()
+      .toLowerCase();
 
     // Handle ParentId=root (Metadata Manager root tree)
     if (parentId === 'root') {
@@ -675,7 +829,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       const lists = await db
         .select()
         .from(customLists)
-        .where(inArray(customLists.kind, virtualKinds))
+        .where(and(inArray(customLists.kind, virtualKinds), isNull(customLists.deletedAt)))
         .orderBy(asc(customLists.name));
 
       const visibleLists = lists.filter(
@@ -717,7 +871,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       const [customList] = await db
         .select()
         .from(customLists)
-        .where(eq(customLists.id, parentId))
+        .where(and(eq(customLists.id, parentId), isNull(customLists.deletedAt)))
         .limit(1);
       if (customList) {
         if (
@@ -732,15 +886,17 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
         const entries = await db
           .select({ entry: customListItems, item: mediaItems })
           .from(customListItems)
-          .innerJoin(mediaItems, eq(customListItems.itemId, mediaItems.id))
-          .where(eq(customListItems.listId, customList.id))
+          .innerJoin(mediaItems, and(eq(customListItems.itemId, mediaItems.id), heldItem))
+          .where(and(eq(customListItems.listId, customList.id), isNull(customListItems.deletedAt)))
           .orderBy(asc(customListItems.position));
 
-        const visible = entries.filter((e) => permittedLibs.includes(e.item.libraryId));
+        const visible = entries.filter(
+          (e) => e.item.libraryId !== null && permittedLibs.includes(e.item.libraryId),
+        );
 
         if (customList.kind === 'BoxSet') {
           const dir = sortOrder === 'descending' ? -1 : 1;
-          const primarySort = rawSortBy ? sortBy.split(',')[0]!.trim() : 'premieredate';
+          const primarySort = rawSortBy ? sortKeys[0] : 'premieredate';
           visible.sort((a, b) => {
             if (primarySort === 'premieredate' || primarySort === 'productionyear') {
               const da = a.item.premiereDate || (a.item.year ? `${a.item.year}-01-01` : '9999-12-31');
@@ -752,7 +908,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
               return ((a.item.communityRating ?? 0) - (b.item.communityRating ?? 0)) * dir;
             }
             if (primarySort === 'datecreated') {
-              return a.item.dateAdded.localeCompare(b.item.dateAdded) * dir;
+              return ((a.item.addedAt ?? 0) - (b.item.addedAt ?? 0)) * dir;
             }
             return a.item.sortTitle.localeCompare(b.item.sortTitle) * dir;
           });
@@ -764,11 +920,21 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
           targetId,
           pagedEntries.map((e) => e.item.id),
         );
+        const nameOptions = await loadNameOptions(
+          db,
+          pagedEntries.map((e) => e.item),
+        );
         const serverId = c.get('server').id;
         const token = c.get('authToken');
         return c.json({
           Items: pagedEntries.map(({ entry, item }) => ({
-            ...formatBaseItemDto({ item, serverId, playback: pbMap.get(item.id), token }),
+            ...formatBaseItemDto({
+              item,
+              serverId,
+              playback: pbMap.get(item.id),
+              ...nameOptions(item),
+              token,
+            }),
             ...(customList.kind === 'Playlist' ? { PlaylistItemId: entry.id } : {}),
           })),
           TotalRecordCount: visible.length,
@@ -780,7 +946,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     let rows = await db
       .select()
       .from(mediaItems)
-      .where(inArray(mediaItems.libraryId, permittedLibs));
+      .where(and(heldItem, inArray(mediaItems.libraryId, permittedLibs)));
 
     if (idsParam.length > 0) {
       const idSet = new Set(idsParam);
@@ -788,16 +954,41 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     }
 
     if (parentId) {
-      if (recursive) {
+      if (permittedLibs.includes(parentId)) {
         rows = rows.filter(
-          (r) => r.libraryId === parentId || r.parentId === parentId || r.seriesId === parentId || r.seasonId === parentId,
+          (r) => r.libraryId === parentId && (recursive || r.parentId === null),
         );
+      } else if (recursive) {
+        rows = rows.filter((r) => r.parentId === parentId || r.rootId === parentId);
       } else {
         rows = rows.filter((r) => r.parentId === parentId);
       }
-    } else if (!recursive && includeItemTypes.length === 0 && !searchTerm && idsParam.length === 0) {
-      // Top-level default: Movie & Series
-      rows = rows.filter((r) => r.type === 'Movie' || r.type === 'Series');
+    } else if (
+      !recursive &&
+      includeItemTypes.length === 0 &&
+      !searchTerm &&
+      idsParam.length === 0 &&
+      albumArtistIds.length === 0 &&
+      albumIds.length === 0
+    ) {
+      // Top-level default: whatever sits at the top of a library
+      rows = rows.filter((r) => r.parentId === null);
+    }
+
+    if (mediaTypes.size > 0) {
+      rows = rows.filter((r) => matchesMediaTypes(mediaTypes, r.type));
+    }
+
+    if (albumArtistIds.length > 0) {
+      const artistSet = new Set(albumArtistIds);
+      rows = rows.filter(
+        (r) => (r.rootId && artistSet.has(r.rootId)) || (r.parentId && artistSet.has(r.parentId)),
+      );
+    }
+
+    if (albumIds.length > 0) {
+      const albumSet = new Set(albumIds);
+      rows = rows.filter((r) => r.parentId !== null && albumSet.has(r.parentId));
     }
 
     if (includeItemTypes.length > 0) {
@@ -814,7 +1005,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       rows = rows.filter(
         (r) =>
           r.title.toLowerCase().includes(searchTerm) ||
-          (r.originalTitle?.toLowerCase().includes(searchTerm) ?? false),
+          (r.details.originalTitle?.toLowerCase().includes(searchTerm) ?? false),
       );
     }
 
@@ -848,38 +1039,22 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
 
     if (allGenresFilter.length > 0) {
       rows = rows.filter((r) => {
-        if (!r.genresJson) return false;
-        try {
-          const itemGenres = (JSON.parse(r.genresJson) as string[]).map((g) => g.toLowerCase());
-          return allGenresFilter.some((g) => itemGenres.includes(g));
-        } catch {
-          return false;
-        }
+        const itemGenres = (r.details.genres ?? []).map((g) => g.toLowerCase());
+        return allGenresFilter.some((g) => itemGenres.includes(g));
       });
     }
 
     if (personIdSet.size > 0 || personNamesFilter.length > 0) {
-      rows = rows.filter((r) => {
-        if (!r.peopleJson) return false;
-        try {
-          const list = JSON.parse(r.peopleJson) as Array<{
-            Id?: string;
-            id?: string | number;
-            Name?: string;
-            name?: string;
-          }>;
-          return list.some((p) => {
-            const pid = String(p.Id ?? p.id ?? '');
-            const pname = (p.Name ?? p.name ?? '').toLowerCase();
-            return (
-              (pid && personIdSet.has(pid)) ||
-              (pname && personNamesFilter.includes(pname))
-            );
-          });
-        } catch {
-          return false;
-        }
-      });
+      rows = rows.filter((r) =>
+        (r.details.people ?? []).some((p) => {
+          const pid = String(p['Id'] ?? p['id'] ?? '');
+          const pname = String(p['Name'] ?? p['name'] ?? '').toLowerCase();
+          return (
+            (pid && personIdSet.has(pid)) ||
+            (pname && personNamesFilter.includes(pname))
+          );
+        }),
+      );
     }
 
     if (yearsParam.length > 0) {
@@ -894,9 +1069,9 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     );
 
     if (isFavoriteParam === 'true') {
-      rows = rows.filter((r) => Boolean(playbackMap.get(r.id)?.isFavorite));
+      rows = rows.filter((r) => Boolean(playbackMap.get(r.id)?.favoritedAt));
     } else if (isFavoriteParam === 'false') {
-      rows = rows.filter((r) => !playbackMap.get(r.id)?.isFavorite);
+      rows = rows.filter((r) => !playbackMap.get(r.id)?.favoritedAt);
     }
 
     if (filters.length > 0) {
@@ -905,34 +1080,23 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
         for (const f of filters) {
           if (f === 'isplayed' && !pb?.isPlayed) return false;
           if (f === 'isunplayed' && pb?.isPlayed) return false;
-          if (f === 'isfavorite' && !pb?.isFavorite) return false;
+          if (f === 'isfavorite' && !pb?.favoritedAt) return false;
           if (f === 'isresumable' && (!pb || pb.positionTicks <= 0 || pb.isPlayed)) return false;
         }
         return true;
       });
     }
 
-    // Sorting
-    const dir = sortOrder === 'descending' ? -1 : 1;
-    rows.sort((a, b) => {
-      let cmp = 0;
-      if (sortBy.includes('datecreated') || sortBy.includes('dateadded')) {
-        cmp = a.dateAdded.localeCompare(b.dateAdded);
-      } else if (sortBy.includes('premieredate') || sortBy.includes('productionyear')) {
-        cmp = (a.year ?? 0) - (b.year ?? 0);
-      } else if (sortBy.includes('communityrating')) {
-        cmp = (a.communityRating ?? 0) - (b.communityRating ?? 0);
-      } else if (sortBy.includes('indexnumber')) {
-        cmp = (a.seasonNumber ?? 0) - (b.seasonNumber ?? 0) || (a.episodeNumber ?? 0) - (b.episodeNumber ?? 0);
-      } else {
-        cmp = a.sortTitle.localeCompare(b.sortTitle);
-      }
-      return cmp * dir;
-    });
+    sortItems(rows, sortKeys, sortOrder === 'descending', playbackMap);
 
     const total = rows.length;
     const paged = rows.slice(startIndex, startIndex + limit);
     const unplayedMap = await loadUnplayedCountMap(db, targetId, paged);
+    const nameOptions = await loadNameOptions(db, paged);
+    const externalIds = await loadExternalIds(
+      db,
+      paged.map((item) => item.id),
+    );
     const serverId = c.get('server').id;
     const token = c.get('authToken');
 
@@ -943,6 +1107,8 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
           serverId,
           playback: playbackMap.get(item.id),
           unplayedItemCount: unplayedMap.get(item.id),
+          ...nameOptions(item),
+          externalIds: externalIds.get(item.id),
           token,
         }),
       ),
@@ -977,33 +1143,27 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     const allItems = await db
       .select({ type: mediaItems.type })
       .from(mediaItems)
-      .where(inArray(mediaItems.libraryId, permittedLibs));
+      .where(and(heldItem, inArray(mediaItems.libraryId, permittedLibs)));
 
     const boxSets = await db
       .select({ id: customLists.id })
       .from(customLists)
-      .where(eq(customLists.kind, 'BoxSet'));
+      .where(and(eq(customLists.kind, 'BoxSet'), isNull(customLists.deletedAt)));
 
-    let movieCount = 0;
-    let seriesCount = 0;
-    let episodeCount = 0;
-    for (const row of allItems) {
-      if (row.type === 'Movie') movieCount++;
-      else if (row.type === 'Series') seriesCount++;
-      else if (row.type === 'Episode') episodeCount++;
-    }
+    const counts = new Map<ItemType, number>();
+    for (const row of allItems) counts.set(row.type, (counts.get(row.type) ?? 0) + 1);
     return c.json({
-      MovieCount: movieCount,
-      SeriesCount: seriesCount,
-      EpisodeCount: episodeCount,
-      ArtistCount: 0,
+      MovieCount: counts.get('Movie') ?? 0,
+      SeriesCount: counts.get('Series') ?? 0,
+      EpisodeCount: counts.get('Episode') ?? 0,
+      ArtistCount: counts.get('MusicArtist') ?? 0,
       ProgramCount: 0,
       TrailerCount: 0,
-      SongCount: 0,
-      AlbumCount: 0,
+      SongCount: counts.get('Audio') ?? 0,
+      AlbumCount: counts.get('MusicAlbum') ?? 0,
       MusicVideoCount: 0,
       BoxSetCount: boxSets.length,
-      BookCount: 0,
+      BookCount: (counts.get('Book') ?? 0) + (counts.get('AudioBook') ?? 0),
       ItemCount: allItems.length,
     });
   });
@@ -1023,8 +1183,14 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       ''
     ).toLowerCase();
 
-    if (parentId === VIRTUAL_LIVETV_VIEW_ID || includeItemTypes.includes('tvchannel')) {
-      const chRows = await db.select({ groupName: liveTvChannels.groupName }).from(liveTvChannels);
+    if (
+      options.liveTv &&
+      (parentId === VIRTUAL_LIVETV_VIEW_ID || includeItemTypes.includes('tvchannel'))
+    ) {
+      const chRows = await db
+        .select({ groupName: liveTvChannels.groupName })
+        .from(liveTvChannels)
+        .where(isNull(liveTvChannels.deletedAt));
       const groupSet = new Set<string>();
       for (const ch of chRows) {
         for (const g of parseChannelGroups(ch.groupName)) groupSet.add(g);
@@ -1049,22 +1215,16 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     }
 
     const rows = await db
-      .select({ genresJson: mediaItems.genresJson, year: mediaItems.year })
+      .select({ details: mediaItems.details, year: mediaItems.year })
       .from(mediaItems)
-      .where(inArray(mediaItems.libraryId, targetLibs));
+      .where(and(heldItem, inArray(mediaItems.libraryId, targetLibs)));
 
     const genreSet = new Set<string>();
     const yearSet = new Set<number>();
     for (const r of rows) {
       if (r.year) yearSet.add(r.year);
-      if (r.genresJson) {
-        try {
-          for (const g of JSON.parse(r.genresJson) as string[]) {
-            if (g) genreSet.add(g);
-          }
-        } catch {
-          // ignore malformed json
-        }
+      for (const g of r.details.genres ?? []) {
+        if (g) genreSet.add(g);
       }
     }
 
@@ -1111,7 +1271,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
         ),
       );
     }
-    if (itemId === VIRTUAL_LIVETV_VIEW_ID) {
+    if (options.liveTv && itemId === VIRTUAL_LIVETV_VIEW_ID) {
       return c.json(
         formatVirtualCollectionFolderDto(
           VIRTUAL_LIVETV_VIEW_ID,
@@ -1123,11 +1283,13 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     }
 
     // Check if itemId is a Live TV channel
-    const [liveChannel] = await db
-      .select()
-      .from(liveTvChannels)
-      .where(eq(liveTvChannels.id, itemId))
-      .limit(1);
+    const [liveChannel] = options.liveTv
+      ? await db
+          .select()
+          .from(liveTvChannels)
+          .where(and(eq(liveTvChannels.id, itemId), isNull(liveTvChannels.deletedAt)))
+          .limit(1)
+      : [undefined];
     if (liveChannel) {
       const [extraFavs, curProgMap] = await Promise.all([
         loadExtraFavorites(db, targetId),
@@ -1144,7 +1306,11 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     }
 
     // Check if itemId is a library (CollectionFolder)
-    const [lib] = await db.select().from(libraries).where(eq(libraries.id, itemId)).limit(1);
+    const [lib] = await db
+      .select()
+      .from(libraries)
+      .where(and(eq(libraries.id, itemId), isNull(libraries.deletedAt)))
+      .limit(1);
     if (lib) {
       if (!canAccessLibrary(targetUser, lib.id)) return c.json({ error: 'Forbidden' }, 403);
       return c.json(formatLibraryViewDto(lib, c.get('server').id));
@@ -1154,7 +1320,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     const [customList] = await db
       .select()
       .from(customLists)
-      .where(eq(customLists.id, itemId))
+      .where(and(eq(customLists.id, itemId), isNull(customLists.deletedAt)))
       .limit(1);
     if (customList) {
       if (
@@ -1232,22 +1398,26 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       });
     }
 
-    const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+    const [item] = await db
+      .select()
+      .from(mediaItems)
+      .where(and(eq(mediaItems.id, itemId), liveItem))
+      .limit(1);
     if (!item) return c.json({ error: 'Item not found' }, 404);
-    if (!canAccessLibrary(targetUser, item.libraryId)) return c.json({ error: 'Forbidden' }, 403);
+    if (!canAccessItem(targetUser, item)) return c.json({ error: 'Forbidden' }, 403);
 
     const playbackMap = await loadPlaybackMap(db, targetId, [item.id]);
     const { filesByItem, subsByFile } = await loadFilesAndSubtitles(db, [item.id]);
+    const externalIds = (await loadExternalIds(db, [item.id])).get(item.id);
+    const nameOptions = await loadNameOptions(db, [item]);
 
-    let seriesName: string | undefined;
-    let seasonName: string | undefined;
-    if (item.seriesId) {
-      const [s] = await db.select().from(mediaItems).where(eq(mediaItems.id, item.seriesId)).limit(1);
-      seriesName = s?.title;
-    }
-    if (item.seasonId) {
-      const [se] = await db.select().from(mediaItems).where(eq(mediaItems.id, item.seasonId)).limit(1);
-      seasonName = se?.title;
+    let childCount: number | undefined;
+    if (['MusicAlbum', 'MusicArtist', 'Series', 'Season'].includes(item.type)) {
+      const [row] = await db
+        .select({ value: count() })
+        .from(mediaItems)
+        .where(and(heldItem, eq(mediaItems.parentId, item.id)));
+      childCount = row?.value ?? 0;
     }
 
     return c.json(
@@ -1257,8 +1427,9 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
         playback: playbackMap.get(item.id),
         files: filesByItem.get(item.id),
         subtitlesByFileId: subsByFile,
-        seriesName,
-        seasonName,
+        externalIds,
+        childCount,
+        ...nameOptions(item),
         token: c.get('authToken'),
       }),
     );
@@ -1267,7 +1438,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
   // Register Preferences, Genres, Persons, Suggestions, Playlists & Collections
   // (before /items/:itemId so /items/suggestions is matched first)
   registerJellyfinExtraRoutes(app);
-  registerLiveTvRoutes(app);
+  if (options.liveTv) registerLiveTvRoutes(app);
 
   app.get('/users/:userId/items/:itemId', requireJellyfinAuth, handleGetItemDetail);
   app.get('/items/:itemId', requireJellyfinAuth, handleGetItemDetail);
@@ -1279,28 +1450,33 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     if (!itemId) return c.json([]);
     const db = c.get('db');
     const serverId = c.get('server').id;
-    const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+    const [item] = await db
+      .select()
+      .from(mediaItems)
+      .where(and(eq(mediaItems.id, itemId), liveItem))
+      .limit(1);
     if (!item) return c.json([]);
 
     const ancestors: unknown[] = [];
-    if (item.seasonId) {
-      const [season] = await db
+    let parentId = item.parentId;
+    while (parentId) {
+      const [parent] = await db
         .select()
         .from(mediaItems)
-        .where(eq(mediaItems.id, item.seasonId))
+        .where(and(eq(mediaItems.id, parentId), liveItem))
         .limit(1);
-      if (season) ancestors.push(formatBaseItemDto({ item: season, serverId }));
+      if (!parent) break;
+      ancestors.push(formatBaseItemDto({ item: parent, serverId }));
+      parentId = parent.parentId;
     }
-    if (item.seriesId) {
-      const [series] = await db
+    if (item.libraryId) {
+      const [lib] = await db
         .select()
-        .from(mediaItems)
-        .where(eq(mediaItems.id, item.seriesId))
+        .from(libraries)
+        .where(and(eq(libraries.id, item.libraryId), isNull(libraries.deletedAt)))
         .limit(1);
-      if (series) ancestors.push(formatBaseItemDto({ item: series, serverId }));
+      if (lib) ancestors.push(formatLibraryViewDto(lib, serverId));
     }
-    const [lib] = await db.select().from(libraries).where(eq(libraries.id, item.libraryId)).limit(1);
-    if (lib) ancestors.push(formatLibraryViewDto(lib, serverId));
     return c.json(ancestors);
   });
 
@@ -1311,19 +1487,24 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     if (!itemId) return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
     const limit = Math.min(24, Math.max(1, Number(c.req.query('Limit') || c.req.query('limit') || 12)));
     const db = c.get('db');
-    const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
-    if (!item) return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
+    const [item] = await db
+      .select()
+      .from(mediaItems)
+      .where(and(eq(mediaItems.id, itemId), liveItem))
+      .limit(1);
+    if (!item?.libraryId) return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
 
     const candidates = await db
       .select()
       .from(mediaItems)
-      .where(and(eq(mediaItems.libraryId, item.libraryId), eq(mediaItems.type, item.type)))
+      .where(and(heldItem, eq(mediaItems.libraryId, item.libraryId), eq(mediaItems.type, item.type)))
       .limit(limit + 1);
     const similar = candidates.filter((r) => r.id !== item.id).slice(0, limit);
+    const nameOptions = await loadNameOptions(db, similar);
     const serverId = c.get('server').id;
     const token = c.get('authToken');
     return c.json({
-      Items: similar.map((s) => formatBaseItemDto({ item: s, serverId, token })),
+      Items: similar.map((s) => formatBaseItemDto({ item: s, serverId, ...nameOptions(s), token })),
       TotalRecordCount: similar.length,
       StartIndex: 0,
     });
@@ -1345,7 +1526,14 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       .select({ list: customLists })
       .from(customListItems)
       .innerJoin(customLists, eq(customListItems.listId, customLists.id))
-      .where(and(eq(customListItems.itemId, itemId), eq(customLists.kind, 'BoxSet')));
+      .where(
+        and(
+          eq(customListItems.itemId, itemId),
+          eq(customLists.kind, 'BoxSet'),
+          isNull(customListItems.deletedAt),
+          isNull(customLists.deletedAt),
+        ),
+      );
     const summaryMap = await loadCustomListSummaryMap(
       db,
       rows.map((r) => r.list.id),
@@ -1357,6 +1545,154 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       StartIndex: 0,
     });
   });
+
+  // =========================================================
+  // Music: artists, and the tracks a client queues after one
+  // =========================================================
+
+  const handleGetArtists = async (c: Context<JellyfinEnv>) => {
+    const targetId = await resolveRequestUserId(c);
+    if (!targetId) return c.json({ error: 'Forbidden' }, 403);
+
+    const db = c.get('db');
+    const targetUser = await c.get('auth').getUser(targetId);
+    if (!targetUser) return c.json({ error: 'User not found' }, 404);
+
+    const permittedLibs = await getPermittedLibraryIds(db, targetUser);
+    const parentId = c.req.query('ParentId') || c.req.query('parentId');
+    const targetLibs = parentId ? permittedLibs.filter((id) => id === parentId) : permittedLibs;
+    const startIndex = Math.max(0, Number(c.req.query('StartIndex') || c.req.query('startIndex') || 0));
+    const limit = Math.min(200, Math.max(1, Number(c.req.query('Limit') || c.req.query('limit') || 100)));
+    if (targetLibs.length === 0) {
+      return c.json({ Items: [], TotalRecordCount: 0, StartIndex: startIndex });
+    }
+
+    const searchTerm = (c.req.query('SearchTerm') || c.req.query('searchTerm') || '').trim().toLowerCase();
+    const favoritesOnly =
+      (c.req.query('IsFavorite') || c.req.query('isFavorite') || '').toLowerCase() === 'true' ||
+      (c.req.query('Filters') || c.req.query('filters') || '').toLowerCase().includes('isfavorite');
+    const descending =
+      (c.req.query('SortOrder') || c.req.query('sortOrder') || '').toLowerCase().startsWith('descending');
+
+    let artists = await db
+      .select()
+      .from(mediaItems)
+      .where(
+        and(
+          eq(mediaItems.type, 'MusicArtist'),
+          inArray(mediaItems.libraryId, targetLibs),
+          heldItem,
+        ),
+      )
+      .orderBy(descending ? desc(mediaItems.sortTitle) : asc(mediaItems.sortTitle));
+    if (searchTerm) artists = artists.filter((a) => a.title.toLowerCase().includes(searchTerm));
+
+    const playbackMap = await loadPlaybackMap(
+      db,
+      targetId,
+      artists.map((a) => a.id),
+    );
+    if (favoritesOnly) artists = artists.filter((a) => playbackMap.get(a.id)?.favoritedAt);
+
+    const serverId = c.get('server').id;
+    return c.json({
+      Items: artists
+        .slice(startIndex, startIndex + limit)
+        .map((item) => formatBaseItemDto({ item, serverId, playback: playbackMap.get(item.id) })),
+      TotalRecordCount: artists.length,
+      StartIndex: startIndex,
+    });
+  };
+
+  app.get('/artists', requireJellyfinAuth, handleGetArtists);
+  app.get('/artists/albumartists', requireJellyfinAuth, handleGetArtists);
+
+  app.get('/artists/:name', requireJellyfinAuth, async (c) => {
+    const currentUser = c.get('currentUser')!;
+    const db = c.get('db');
+    const name = decodeURIComponent(c.req.param('name')).toLowerCase();
+    const artists = await db
+      .select()
+      .from(mediaItems)
+      .where(and(eq(mediaItems.type, 'MusicArtist'), heldItem));
+    // The path is lower-cased by the router, so the name is matched without case.
+    const artist = artists.find(
+      (a) => a.title.toLowerCase() === name && canAccessItem(currentUser, a),
+    );
+    if (!artist) return c.json({ error: 'Artist not found' }, 404);
+    const playbackMap = await loadPlaybackMap(db, currentUser.id, [artist.id]);
+    return c.json(
+      formatBaseItemDto({
+        item: artist,
+        serverId: c.get('server').id,
+        playback: playbackMap.get(artist.id),
+      }),
+    );
+  });
+
+  // An instant mix of an item: the tracks under it, or of a track: the rest of its artist's
+  // tracks, in random order.
+  const handleInstantMix = async (c: Context<JellyfinEnv>) => {
+    const targetId = await resolveRequestUserId(c);
+    if (!targetId) return c.json({ error: 'Forbidden' }, 403);
+    const targetUser = await c.get('auth').getUser(targetId);
+    if (!targetUser) return c.json({ error: 'User not found' }, 404);
+
+    const db = c.get('db');
+    const empty = { Items: [], TotalRecordCount: 0, StartIndex: 0 };
+    const [seed] = await db
+      .select()
+      .from(mediaItems)
+      .where(and(eq(mediaItems.id, c.req.param('itemId')!), heldItem))
+      .limit(1);
+    if (!seed || !canAccessItem(targetUser, seed)) return c.json(empty);
+
+    const scopeId = seed.type === 'Audio' ? (seed.rootId ?? seed.parentId) : seed.id;
+    if (!scopeId) return c.json(empty);
+    const limit = Math.min(200, Math.max(1, Number(c.req.query('Limit') || c.req.query('limit') || 50)));
+    const tracks = await db
+      .select()
+      .from(mediaItems)
+      .where(
+        and(
+          eq(mediaItems.type, 'Audio'),
+          or(eq(mediaItems.parentId, scopeId), eq(mediaItems.rootId, scopeId)),
+          heldItem,
+        ),
+      );
+    const mix = tracks
+      .map((track) => ({ track, order: track.id === seed.id ? -1 : Math.random() }))
+      .sort((a, b) => a.order - b.order)
+      .slice(0, limit)
+      .map(({ track }) => track);
+
+    const playbackMap = await loadPlaybackMap(
+      db,
+      targetId,
+      mix.map((t) => t.id),
+    );
+    const nameOptions = await loadNameOptions(db, mix);
+    const serverId = c.get('server').id;
+    const token = c.get('authToken');
+    return c.json({
+      Items: mix.map((item) =>
+        formatBaseItemDto({
+          item,
+          serverId,
+          playback: playbackMap.get(item.id),
+          ...nameOptions(item),
+          token,
+        }),
+      ),
+      TotalRecordCount: mix.length,
+      StartIndex: 0,
+    });
+  };
+
+  app.get('/items/:itemId/instantmix', requireJellyfinAuth, handleInstantMix);
+  app.get('/albums/:itemId/instantmix', requireJellyfinAuth, handleInstantMix);
+  app.get('/artists/:itemId/instantmix', requireJellyfinAuth, handleInstantMix);
+  app.get('/songs/:itemId/instantmix', requireJellyfinAuth, handleInstantMix);
 
   // =========================================================
   // Shows: NextUp, Seasons, Episodes
@@ -1385,9 +1721,10 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       .from(mediaItems)
       .where(
         and(
+          heldItem,
           eq(mediaItems.type, 'Episode'),
           inArray(mediaItems.libraryId, permittedLibs),
-          ...(seriesIdFilter ? [eq(mediaItems.seriesId, seriesIdFilter)] : []),
+          ...(seriesIdFilter ? [eq(mediaItems.rootId, seriesIdFilter)] : []),
         ),
       );
 
@@ -1401,26 +1738,26 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       allEpisodes.map((e) => e.id),
     );
 
-    // Group episodes by seriesId
+    // Group episodes by series
     const bySeries = new Map<string, MediaItemRow[]>();
     for (const ep of allEpisodes) {
-      if (!ep.seriesId) continue;
-      const list = bySeries.get(ep.seriesId) ?? [];
+      if (!ep.rootId) continue;
+      const list = bySeries.get(ep.rootId) ?? [];
       list.push(ep);
-      bySeries.set(ep.seriesId, list);
+      bySeries.set(ep.rootId, list);
     }
 
-    const candidates: Array<{ episode: MediaItemRow; lastPlayedAt: string }> = [];
+    const candidates: Array<{ episode: MediaItemRow; lastPlayedAt: number }> = [];
 
     for (const [, eps] of bySeries.entries()) {
       eps.sort(
         (a, b) =>
-          (a.seasonNumber ?? 0) - (b.seasonNumber ?? 0) ||
-          (a.episodeNumber ?? 0) - (b.episodeNumber ?? 0),
+          (a.parentIndexNumber ?? 0) - (b.parentIndexNumber ?? 0) ||
+          (a.indexNumber ?? 0) - (b.indexNumber ?? 0),
       );
 
       let latestPlayedIdx = -1;
-      let latestPlayedAt = '';
+      let latestPlayedAt = 0;
       for (let i = 0; i < eps.length; i++) {
         const pb = playbackMap.get(eps[i]!.id);
         if (pb?.isPlayed) {
@@ -1434,7 +1771,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       // If seriesIdFilter is explicit and nothing played yet, return first episode
       if (latestPlayedIdx === -1) {
         if (seriesIdFilter && eps[0]) {
-          candidates.push({ episode: eps[0], lastPlayedAt: eps[0].dateAdded });
+          candidates.push({ episode: eps[0], lastPlayedAt: eps[0].addedAt ?? 0 });
         }
         continue;
       }
@@ -1450,20 +1787,13 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       }
     }
 
-    candidates.sort((a, b) => b.lastPlayedAt.localeCompare(a.lastPlayedAt));
+    candidates.sort((a, b) => b.lastPlayedAt - a.lastPlayedAt);
     const paged = candidates.slice(0, limit);
 
-    const seriesIds = Array.from(
-      new Set(paged.map((p) => p.episode.seriesId).filter((id): id is string => Boolean(id))),
+    const nameOptions = await loadNameOptions(
+      db,
+      paged.map((p) => p.episode),
     );
-    const seriesMap = new Map<string, string>();
-    if (seriesIds.length > 0) {
-      const seriesRows = await db
-        .select()
-        .from(mediaItems)
-        .where(inArray(mediaItems.id, seriesIds));
-      for (const s of seriesRows) seriesMap.set(s.id, s.title);
-    }
 
     const serverId = c.get('server').id;
     const token = c.get('authToken');
@@ -1474,7 +1804,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
           item: episode,
           serverId,
           playback: playbackMap.get(episode.id),
-          seriesName: episode.seriesId ? seriesMap.get(episode.seriesId) : undefined,
+          ...nameOptions(episode),
           token,
         }),
       ),
@@ -1491,20 +1821,24 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
 
     const db = c.get('db');
     const seriesId = c.req.param('seriesId');
-    const [series] = await db.select().from(mediaItems).where(eq(mediaItems.id, seriesId)).limit(1);
+    const [series] = await db
+      .select()
+      .from(mediaItems)
+      .where(and(eq(mediaItems.id, seriesId), liveItem))
+      .limit(1);
     if (!series) return c.json({ error: 'Series not found' }, 404);
-    if (!canAccessLibrary(currentUser, series.libraryId)) return c.json({ error: 'Forbidden' }, 403);
+    if (!canAccessItem(currentUser, series)) return c.json({ error: 'Forbidden' }, 403);
 
     const seasons = await db
       .select()
       .from(mediaItems)
-      .where(and(eq(mediaItems.seriesId, seriesId), eq(mediaItems.type, 'Season')))
-      .orderBy(asc(mediaItems.seasonNumber));
+      .where(and(heldItem, eq(mediaItems.parentId, seriesId), eq(mediaItems.type, 'Season')))
+      .orderBy(asc(mediaItems.indexNumber));
 
     const allEps = await db
       .select()
       .from(mediaItems)
-      .where(and(eq(mediaItems.seriesId, seriesId), eq(mediaItems.type, 'Episode')));
+      .where(and(heldItem, eq(mediaItems.rootId, seriesId), eq(mediaItems.type, 'Episode')));
     const epPlaybacks = await loadPlaybackMap(
       db,
       targetId,
@@ -1515,12 +1849,12 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     const token = c.get('authToken');
 
     const items = seasons.map((season) => {
-      const seasonEps = allEps.filter((e) => e.seasonId === season.id);
+      const seasonEps = allEps.filter((e) => e.parentId === season.id);
       const unplayedCount = seasonEps.filter((e) => !epPlaybacks.get(e.id)?.isPlayed).length;
       return formatBaseItemDto({
         item: season,
         serverId,
-        seriesName: series.title,
+        parentName: series.title,
         unplayedItemCount: unplayedCount,
         token,
       });
@@ -1541,28 +1875,41 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
 
     const db = c.get('db');
     const seriesId = c.req.param('seriesId');
-    const [series] = await db.select().from(mediaItems).where(eq(mediaItems.id, seriesId)).limit(1);
+    const [series] = await db
+      .select()
+      .from(mediaItems)
+      .where(and(eq(mediaItems.id, seriesId), liveItem))
+      .limit(1);
     if (!series) return c.json({ error: 'Series not found' }, 404);
-    if (!canAccessLibrary(currentUser, series.libraryId)) return c.json({ error: 'Forbidden' }, 403);
+    if (!canAccessItem(currentUser, series)) return c.json({ error: 'Forbidden' }, 403);
 
     const seasonId = c.req.query('SeasonId') || c.req.query('seasonId');
     const seasonNumParam = c.req.query('Season') || c.req.query('season');
     const startIndex = Math.max(0, Number(c.req.query('StartIndex') || c.req.query('startIndex') || 0));
     const limit = Math.min(200, Math.max(1, Number(c.req.query('Limit') || c.req.query('limit') || 100)));
 
+    // Jellyfin's IsMissing asks for the episodes the library has no file for.
+    const isMissing = (c.req.query('IsMissing') || c.req.query('isMissing') || '').toLowerCase() === 'true';
+
     let episodes = await db
       .select()
       .from(mediaItems)
-      .where(and(eq(mediaItems.seriesId, seriesId), eq(mediaItems.type, 'Episode')))
-      .orderBy(asc(mediaItems.seasonNumber), asc(mediaItems.episodeNumber));
+      .where(
+        and(
+          isMissing ? and(liveItem, isNull(mediaItems.addedAt)) : heldItem,
+          eq(mediaItems.rootId, seriesId),
+          eq(mediaItems.type, 'Episode'),
+        ),
+      )
+      .orderBy(asc(mediaItems.parentIndexNumber), asc(mediaItems.indexNumber));
 
     if (seasonId) {
-      episodes = episodes.filter((e) => e.seasonId === seasonId);
+      episodes = episodes.filter((e) => e.parentId === seasonId);
     }
     if (seasonNumParam !== undefined && seasonNumParam !== '') {
       const sNum = Number(seasonNumParam);
       if (Number.isFinite(sNum)) {
-        episodes = episodes.filter((e) => e.seasonNumber === sNum);
+        episodes = episodes.filter((e) => e.parentIndexNumber === sNum);
       }
     }
 
@@ -1578,6 +1925,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       paged.map((e) => e.id),
     );
 
+    const nameOptions = await loadNameOptions(db, paged);
     const serverId = c.get('server').id;
     const token = c.get('authToken');
 
@@ -1589,7 +1937,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
           playback: playbackMap.get(ep.id),
           files: filesByItem.get(ep.id),
           subtitlesByFileId: subsByFile,
-          seriesName: series.title,
+          ...nameOptions(ep),
           token,
         }),
       ),
@@ -1605,27 +1953,30 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
   const handleImageRedirect = async (c: Context<JellyfinEnv>) => {
     const itemId = c.req.param('itemId');
     if (!itemId) return c.json({ error: 'Item not found' }, 404);
-    if (!itemId) return c.json({ error: 'Item not found' }, 404);
     const imageType = (c.req.param('imageType') || 'Primary').toLowerCase();
     const maxWidth = Number(c.req.query('maxWidth') || c.req.query('width') || 0);
 
     const db = c.get('db');
-    const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+    const [item] = await db
+      .select()
+      .from(mediaItems)
+      .where(and(eq(mediaItems.id, itemId), liveItem))
+      .limit(1);
     let imagePath: string | null = null;
     if (!item) {
       // Check if itemId is a Collection (BoxSet) or Playlist
       const [customList] = await db
         .select()
         .from(customLists)
-        .where(eq(customLists.id, itemId))
+        .where(and(eq(customLists.id, itemId), isNull(customLists.deletedAt)))
         .limit(1);
       if (customList) {
         const directPath =
           imageType === 'backdrop'
-            ? customList.backdropPath
+            ? customList.details.backdropPath
             : imageType === 'thumb'
-              ? (customList.backdropPath ?? customList.posterPath)
-              : customList.posterPath;
+              ? (customList.details.backdropPath ?? customList.details.posterPath)
+              : customList.details.posterPath;
         if (directPath) {
           imagePath = directPath;
         } else {
@@ -1659,33 +2010,35 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
         return c.json({ error: 'Item not found' }, 404);
       } else {
         // Check if itemId is a Live TV channel (logoUrl) or EPG program (iconUrl)
-        const [liveCh] = await db
-          .select({ logoUrl: liveTvChannels.logoUrl })
-          .from(liveTvChannels)
-          .where(eq(liveTvChannels.id, itemId))
-          .limit(1);
-        if (liveCh?.logoUrl) {
-          return new Response(null, {
-            status: 302,
-            headers: {
-              Location: liveCh.logoUrl,
-              'Cache-Control': 'public, max-age=86400',
-            },
-          });
-        }
-        const [liveProg] = await db
-          .select({ iconUrl: liveTvPrograms.iconUrl })
-          .from(liveTvPrograms)
-          .where(eq(liveTvPrograms.id, itemId))
-          .limit(1);
-        if (liveProg?.iconUrl) {
-          return new Response(null, {
-            status: 302,
-            headers: {
-              Location: liveProg.iconUrl,
-              'Cache-Control': 'public, max-age=86400',
-            },
-          });
+        if (options.liveTv) {
+          const [liveCh] = await db
+            .select({ logoUrl: liveTvChannels.logoUrl })
+            .from(liveTvChannels)
+            .where(and(eq(liveTvChannels.id, itemId), isNull(liveTvChannels.deletedAt)))
+            .limit(1);
+          if (liveCh?.logoUrl) {
+            return new Response(null, {
+              status: 302,
+              headers: {
+                Location: liveCh.logoUrl,
+                'Cache-Control': 'public, max-age=86400',
+              },
+            });
+          }
+          const [liveProg] = await db
+            .select({ iconUrl: liveTvPrograms.iconUrl })
+            .from(liveTvPrograms)
+            .where(and(eq(liveTvPrograms.id, itemId), isNull(liveTvPrograms.deletedAt)))
+            .limit(1);
+          if (liveProg?.iconUrl) {
+            return new Response(null, {
+              status: 302,
+              headers: {
+                Location: liveProg.iconUrl,
+                'Cache-Control': 'public, max-age=86400',
+              },
+            });
+          }
         }
         return c.json({ error: 'Item not found' }, 404);
       }
@@ -1709,11 +2062,19 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
         }
       }
       if (imageType === 'backdrop') {
-        imagePath = item.backdropPath;
+        imagePath = item.details.backdropPath ?? null;
       } else if (imageType === 'thumb') {
-        imagePath = item.stillPath ?? item.backdropPath ?? item.posterPath;
+        imagePath =
+          item.details.stillPath ?? item.details.backdropPath ?? item.details.posterPath ?? null;
       } else {
-        imagePath = item.type === 'Episode' ? (item.stillPath ?? item.posterPath) : item.posterPath;
+        imagePath =
+          (item.type === 'Episode'
+            ? (item.details.stillPath ?? item.details.posterPath)
+            : item.details.posterPath) ?? null;
+      }
+      // A track without its own cover shows its album's.
+      if (!imagePath && item.type === 'Audio' && item.parentId) {
+        imagePath = (await loadItemNames(db, [item.parentId])).get(item.parentId)?.posterPath ?? null;
       }
     }
 
@@ -1749,22 +2110,27 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     const currentUser = c.get('currentUser')!;
     const itemId = c.req.param('itemId');
     if (!itemId) return c.json({ error: 'Item not found' }, 404);
-    if (!itemId) return c.json({ error: 'Item not found' }, 404);
     const db = c.get('db');
 
-    const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+    const [item] = await db
+      .select()
+      .from(mediaItems)
+      .where(and(eq(mediaItems.id, itemId), liveItem))
+      .limit(1);
     if (!item) {
-      const [liveCh] = await db
-        .select()
-        .from(liveTvChannels)
-        .where(eq(liveTvChannels.id, itemId))
-        .limit(1);
+      const [liveCh] = options.liveTv
+        ? await db
+            .select()
+            .from(liveTvChannels)
+            .where(and(eq(liveTvChannels.id, itemId), isNull(liveTvChannels.deletedAt)))
+            .limit(1)
+        : [undefined];
       if (liveCh) {
         return c.json(formatLiveTvPlaybackInfo(liveCh, c.get('authToken')));
       }
       return c.json({ error: 'Item not found' }, 404);
     }
-    if (!canAccessLibrary(currentUser, item.libraryId)) return c.json({ error: 'Forbidden' }, 403);
+    if (!canAccessItem(currentUser, item)) return c.json({ error: 'Forbidden' }, 403);
 
     const { filesByItem, subsByFile } = await loadFilesAndSubtitles(db, [item.id]);
     const files = filesByItem.get(item.id) ?? [];
@@ -1787,22 +2153,27 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
   app.post('/items/:itemId/playbackinfo', requireJellyfinAuth, handlePlaybackInfo);
   app.get('/items/:itemId/playbackinfo', requireJellyfinAuth, handlePlaybackInfo);
 
-  // Pure 302 DirectPlay stream redirect (never proxies video traffic)
-  const handleVideoStreamRedirect = async (c: Context<JellyfinEnv>) => {
+  // Pure 302 DirectPlay stream redirect (never proxies media traffic)
+  const handleStreamRedirect = async (c: Context<JellyfinEnv>) => {
     const currentUser = c.get('currentUser')!;
     const itemId = c.req.param('itemId');
-    if (!itemId) return c.json({ error: 'Item not found' }, 404);
     if (!itemId) return c.json({ error: 'Item not found' }, 404);
     const mediaSourceId = c.req.query('MediaSourceId') || c.req.query('mediaSourceId');
     const db = c.get('db');
 
-    const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+    const [item] = await db
+      .select()
+      .from(mediaItems)
+      .where(and(eq(mediaItems.id, itemId), liveItem))
+      .limit(1);
     if (!item) {
-      const [liveCh] = await db
-        .select()
-        .from(liveTvChannels)
-        .where(eq(liveTvChannels.id, itemId))
-        .limit(1);
+      const [liveCh] = options.liveTv
+        ? await db
+            .select()
+            .from(liveTvChannels)
+            .where(and(eq(liveTvChannels.id, itemId), isNull(liveTvChannels.deletedAt)))
+            .limit(1)
+        : [undefined];
       if (liveCh) {
         return new Response(null, {
           status: 302,
@@ -1814,12 +2185,12 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       }
       return c.json({ error: 'Item not found' }, 404);
     }
-    if (!canAccessLibrary(currentUser, item.libraryId)) return c.json({ error: 'Forbidden' }, 403);
+    if (!canAccessItem(currentUser, item)) return c.json({ error: 'Forbidden' }, 403);
 
     const files = await db
       .select()
       .from(mediaFiles)
-      .where(eq(mediaFiles.mediaItemId, item.id));
+      .where(and(eq(mediaFiles.itemId, item.id), isNull(mediaFiles.deletedAt)));
 
     const targetFile = mediaSourceId
       ? files.find((f) => f.id === mediaSourceId) ?? files[0]
@@ -1881,14 +2252,25 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     });
   };
 
-  app.on(['GET', 'HEAD'], '/videos/:itemId/stream', requireJellyfinAuth, handleVideoStreamRedirect);
-  app.on(['GET', 'HEAD'], '/videos/:itemId/:streamSegment', requireJellyfinAuth, async (c, next) => {
-    const seg = c.req.param('streamSegment');
-    if (/^stream(?:\.[a-z0-9]+)?$/i.test(seg)) {
-      return handleVideoStreamRedirect(c);
-    }
-    return next();
-  });
+  for (const path of [
+    '/videos/:itemId/stream',
+    '/audio/:itemId/stream',
+    '/audio/:itemId/universal',
+    '/items/:itemId/file',
+    '/items/:itemId/download',
+  ]) {
+    app.on(['GET', 'HEAD'], path, requireJellyfinAuth, handleStreamRedirect);
+  }
+  // The app lowercases paths, so `Stream.mkv` arrives as `stream.mkv`.
+  for (const path of ['/videos/:itemId/:streamSegment', '/audio/:itemId/:streamSegment']) {
+    app.on(['GET', 'HEAD'], path, requireJellyfinAuth, async (c, next) => {
+      const seg = c.req.param('streamSegment') ?? '';
+      if (/^stream(?:\.[a-z0-9]+)?$/i.test(seg)) {
+        return handleStreamRedirect(c);
+      }
+      return next();
+    });
+  }
 
   // External subtitles endpoint: /Videos/:itemId/:sourceId/Subtitles/:index/Stream.:format
   app.get(
@@ -1908,21 +2290,25 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       }
 
       const db = c.get('db');
-      const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+      const [item] = await db
+        .select()
+        .from(mediaItems)
+        .where(and(eq(mediaItems.id, itemId), liveItem))
+        .limit(1);
       if (!item) return c.json({ error: 'Item not found' }, 404);
-      if (!canAccessLibrary(currentUser, item.libraryId)) return c.json({ error: 'Forbidden' }, 403);
+      if (!canAccessItem(currentUser, item)) return c.json({ error: 'Forbidden' }, 403);
 
       let subs = await db
         .select()
         .from(mediaSubtitles)
-        .where(eq(mediaSubtitles.mediaFileId, sourceId))
+        .where(and(eq(mediaSubtitles.fileId, sourceId), isNull(mediaSubtitles.deletedAt)))
         .orderBy(asc(mediaSubtitles.fileName));
 
       if (subs.length === 0 && sourceId === item.id) {
         subs = await db
           .select()
           .from(mediaSubtitles)
-          .where(eq(mediaSubtitles.mediaItemId, item.id))
+          .where(and(eq(mediaSubtitles.itemId, item.id), isNull(mediaSubtitles.deletedAt)))
           .orderBy(asc(mediaSubtitles.fileName));
       }
 
@@ -1960,14 +2346,23 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     positionTicks: number,
     isStopped: boolean,
   ): Promise<void> {
-    const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+    const [item] = await db
+      .select()
+      .from(mediaItems)
+      .where(and(eq(mediaItems.id, itemId), liveItem))
+      .limit(1);
     if (!item) return;
 
-    const now = new Date().toISOString();
     const [existing] = await db
       .select()
       .from(userPlayback)
-      .where(and(eq(userPlayback.userId, userId), eq(userPlayback.itemId, itemId)))
+      .where(
+        and(
+          eq(userPlayback.userId, userId),
+          eq(userPlayback.itemId, itemId),
+          isNull(userPlayback.deletedAt),
+        ),
+      )
       .limit(1);
 
     const runtime = item.runtimeTicks ?? 0;
@@ -1988,28 +2383,12 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       }
     }
 
-    if (existing) {
-      await db
-        .update(userPlayback)
-        .set({
-          positionTicks: savedPosition,
-          isPlayed,
-          playCount,
-          lastPlayedAt: now,
-          updatedAt: now,
-        })
-        .where(and(eq(userPlayback.userId, userId), eq(userPlayback.itemId, itemId)));
-    } else {
-      await db.insert(userPlayback).values({
-        userId,
-        itemId,
-        positionTicks: savedPosition,
-        isPlayed,
-        playCount,
-        lastPlayedAt: now,
-        updatedAt: now,
-      });
-    }
+    await upsertPlayback(db, userId, itemId, {
+      positionTicks: savedPosition,
+      isPlayed,
+      playCount,
+      lastPlayedAt: Date.now(),
+    });
   }
 
   app.post('/sessions/playing', requireJellyfinAuth, async (c) => {
@@ -2021,7 +2400,11 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     if (body.ItemId) {
       const db = c.get('db');
       await upsertPlaybackProgress(db, currentUser.id, body.ItemId, body.PositionTicks ?? 0, false);
-      const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, body.ItemId)).limit(1);
+      const [item] = await db
+        .select()
+        .from(mediaItems)
+        .where(and(eq(mediaItems.id, body.ItemId), liveItem))
+        .limit(1);
       if (item) {
         const clientInfo = c.get('clientInfo');
         await c.get('plugins').dispatchPlaybackStarted(db, c.get('tmdb'), {
@@ -2065,7 +2448,11 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       const db = c.get('db');
       const pos = body.PositionTicks ?? 0;
       await upsertPlaybackProgress(db, currentUser.id, body.ItemId, pos, true);
-      const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, body.ItemId)).limit(1);
+      const [item] = await db
+        .select()
+        .from(mediaItems)
+        .where(and(eq(mediaItems.id, body.ItemId), liveItem))
+        .limit(1);
       if (item) {
         const runtime = item.runtimeTicks ?? 0;
         const completed = runtime > 0 && pos / runtime >= AUTO_PLAYED_THRESHOLD;
@@ -2091,41 +2478,33 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     const itemId = c.req.param('itemId');
     if (!itemId) return c.json({ error: 'Item not found' }, 404);
     const db = c.get('db');
-    const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+    const [item] = await db
+      .select()
+      .from(mediaItems)
+      .where(and(eq(mediaItems.id, itemId), liveItem))
+      .limit(1);
     if (!item) return c.json({ error: 'Item not found' }, 404);
 
-    const now = new Date().toISOString();
+    const now = Date.now();
     const [existing] = await db
       .select()
       .from(userPlayback)
-      .where(and(eq(userPlayback.userId, targetId), eq(userPlayback.itemId, itemId)))
+      .where(
+        and(
+          eq(userPlayback.userId, targetId),
+          eq(userPlayback.itemId, itemId),
+          isNull(userPlayback.deletedAt),
+        ),
+      )
       .limit(1);
 
     const playCount = (existing?.playCount ?? 0) + 1;
-    const isFavorite = existing?.isFavorite ?? false;
-    if (existing) {
-      await db
-        .update(userPlayback)
-        .set({
-          positionTicks: 0,
-          isPlayed: true,
-          playCount,
-          lastPlayedAt: now,
-          updatedAt: now,
-        })
-        .where(and(eq(userPlayback.userId, targetId), eq(userPlayback.itemId, itemId)));
-    } else {
-      await db.insert(userPlayback).values({
-        userId: targetId,
-        itemId,
-        positionTicks: 0,
-        isPlayed: true,
-        isFavorite: false,
-        playCount,
-        lastPlayedAt: now,
-        updatedAt: now,
-      });
-    }
+    await upsertPlayback(db, targetId, itemId, {
+      positionTicks: 0,
+      isPlayed: true,
+      playCount,
+      lastPlayedAt: now,
+    });
 
     const targetUser = await c.get('auth').getUser(targetId);
     if (targetUser) {
@@ -2141,9 +2520,9 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     return c.json({
       PlaybackPositionTicks: 0,
       PlayCount: playCount,
-      IsFavorite: isFavorite,
+      IsFavorite: Boolean(existing?.favoritedAt),
       Played: true,
-      LastPlayedDate: now,
+      LastPlayedDate: new Date(now).toISOString(),
       Key: itemId,
     });
   };
@@ -2155,12 +2534,17 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     const itemId = c.req.param('itemId');
     if (!itemId) return c.json({ error: 'Item not found' }, 404);
     const db = c.get('db');
-    const now = new Date().toISOString();
 
     const [existing] = await db
       .select()
       .from(userPlayback)
-      .where(and(eq(userPlayback.userId, targetId), eq(userPlayback.itemId, itemId)))
+      .where(
+        and(
+          eq(userPlayback.userId, targetId),
+          eq(userPlayback.itemId, itemId),
+          isNull(userPlayback.deletedAt),
+        ),
+      )
       .limit(1);
 
     if (existing) {
@@ -2169,7 +2553,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
         .set({
           positionTicks: 0,
           isPlayed: false,
-          updatedAt: now,
+          updatedAt: Date.now(),
         })
         .where(and(eq(userPlayback.userId, targetId), eq(userPlayback.itemId, itemId)));
     }
@@ -2177,7 +2561,7 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     return c.json({
       PlaybackPositionTicks: 0,
       PlayCount: existing?.playCount ?? 0,
-      IsFavorite: existing?.isFavorite ?? false,
+      IsFavorite: Boolean(existing?.favoritedAt),
       Played: false,
       Key: itemId,
     });
@@ -2196,21 +2580,26 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     const itemId = c.req.param('itemId');
     if (!itemId) return c.json({ error: 'Item not found' }, 404);
     const db = c.get('db');
-    const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+    const [item] = await db
+      .select()
+      .from(mediaItems)
+      .where(and(eq(mediaItems.id, itemId), liveItem))
+      .limit(1);
     if (!item) {
       // Support favoriting Collections (BoxSets), Playlists, and Persons
       const [customList] = await db
         .select({ id: customLists.id })
         .from(customLists)
-        .where(eq(customLists.id, itemId))
+        .where(and(eq(customLists.id, itemId), isNull(customLists.deletedAt)))
         .limit(1);
-      const [liveCh] = !customList
-        ? await db
-            .select({ id: liveTvChannels.id })
-            .from(liveTvChannels)
-            .where(eq(liveTvChannels.id, itemId))
-            .limit(1)
-        : [undefined];
+      const [liveCh] =
+        options.liveTv && !customList
+          ? await db
+              .select({ id: liveTvChannels.id })
+              .from(liveTvChannels)
+              .where(and(eq(liveTvChannels.id, itemId), isNull(liveTvChannels.deletedAt)))
+              .limit(1)
+          : [undefined];
       const isPersonId = /^\d+$/.test(itemId) || Boolean(decodePersonId(itemId));
       if (!customList && !liveCh && !isPersonId) {
         return c.json({ error: 'Item not found' }, 404);
@@ -2225,37 +2614,30 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
       });
     }
 
-    const now = new Date().toISOString();
     const [existing] = await db
       .select()
       .from(userPlayback)
-      .where(and(eq(userPlayback.userId, targetId), eq(userPlayback.itemId, itemId)))
+      .where(
+        and(
+          eq(userPlayback.userId, targetId),
+          eq(userPlayback.itemId, itemId),
+          isNull(userPlayback.deletedAt),
+        ),
+      )
       .limit(1);
 
-    if (existing) {
-      await db
-        .update(userPlayback)
-        .set({ isFavorite, updatedAt: now })
-        .where(and(eq(userPlayback.userId, targetId), eq(userPlayback.itemId, itemId)));
-    } else {
-      await db.insert(userPlayback).values({
-        userId: targetId,
-        itemId,
-        positionTicks: 0,
-        isPlayed: false,
-        isFavorite,
-        playCount: 0,
-        lastPlayedAt: null,
-        updatedAt: now,
-      });
-    }
+    await upsertPlayback(db, targetId, itemId, {
+      favoritedAt: isFavorite ? (existing?.favoritedAt ?? Date.now()) : null,
+    });
 
     return c.json({
       PlaybackPositionTicks: existing?.positionTicks ?? 0,
       PlayCount: existing?.playCount ?? 0,
       IsFavorite: isFavorite,
       Played: existing?.isPlayed ?? false,
-      ...(existing?.lastPlayedAt ? { LastPlayedDate: existing.lastPlayedAt } : {}),
+      ...(existing?.lastPlayedAt
+        ? { LastPlayedDate: new Date(existing.lastPlayedAt).toISOString() }
+        : {}),
       Key: itemId,
     });
   };
@@ -2290,7 +2672,11 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
   app.get('/library/virtualfolders', requireJellyfinAuth, async (c) => {
     if (!requireAdminUser(c)) return c.json({ error: 'Forbidden' }, 403);
     const db = c.get('db');
-    const allLibs = await db.select().from(libraries).orderBy(asc(libraries.name));
+    const allLibs = await db
+      .select()
+      .from(libraries)
+      .where(isNull(libraries.deletedAt))
+      .orderBy(asc(libraries.name));
     return c.json(
       allLibs.map((lib) => ({
         Name: lib.name,
@@ -2311,7 +2697,11 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
   app.get('/library/mediafolders', requireJellyfinAuth, async (c) => {
     if (!requireAdminUser(c)) return c.json({ error: 'Forbidden' }, 403);
     const db = c.get('db');
-    const allLibs = await db.select().from(libraries).orderBy(asc(libraries.name));
+    const allLibs = await db
+      .select()
+      .from(libraries)
+      .where(isNull(libraries.deletedAt))
+      .orderBy(asc(libraries.name));
     const serverId = c.get('server').id;
     const items = allLibs.map((lib) => formatLibraryViewDto(lib, serverId));
     return c.json({
@@ -2537,11 +2927,12 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
         EnableSegmentDeletion: false,
       });
     }
-    if (key === 'livetv') {
+    if (key === 'livetv' && options.liveTv) {
       const sources = await c
         .get('db')
         .select()
         .from(liveTvSources)
+        .where(isNull(liveTvSources.deletedAt))
         .orderBy(asc(liveTvSources.createdAt));
       return c.json({
         TunerHosts: sources
@@ -2569,7 +2960,11 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
   });
   app.get('/system/info/storage', requireJellyfinAuth, async (c) => {
     const db = c.get('db');
-    const allLibs = await db.select().from(libraries).orderBy(asc(libraries.name));
+    const allLibs = await db
+      .select()
+      .from(libraries)
+      .where(isNull(libraries.deletedAt))
+      .orderBy(asc(libraries.name));
     const folder = (path: string, storageType: string, used = 0, free = 5 * 1024 * 1024 * 1024) => ({
       Path: path,
       FreeSpace: free,
@@ -2596,7 +2991,11 @@ export function createJellyfinRoutes(): Hono<JellyfinEnv> {
     const itemId = c.req.param('itemId');
     if (!itemId) return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
     const db = c.get('db');
-    const [item] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+    const [item] = await db
+      .select()
+      .from(mediaItems)
+      .where(and(eq(mediaItems.id, itemId), liveItem))
+      .limit(1);
     if (!item) return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
     const segments = await c.get('plugins').getPluginMediaSegments(db, c.get('tmdb'), item);
     return c.json({

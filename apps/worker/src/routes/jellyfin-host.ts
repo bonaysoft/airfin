@@ -1,6 +1,7 @@
 import {
   extractJellyfinAuth,
   formatUserDto,
+  heldItem,
   type JellyfinEnv,
   type JellyfinUser,
   requireJellyfinAuth,
@@ -8,7 +9,7 @@ import {
   toJellyfinUserId,
   deleteUserData,
 } from '@tftt/airfin-core';
-import { asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull } from 'drizzle-orm';
 import { Hono, type Context, type MiddlewareHandler } from 'hono';
 import { toJellyfinUser } from '../auth';
 import { upsertSetting } from '../config/runtime';
@@ -508,7 +509,8 @@ export function createJellyfinHostRoutes(options?: ServiceOptions): Hono<HostEnv
         .select({ pb: userPlayback, user: users, item: mediaItems })
         .from(userPlayback)
         .innerJoin(users, eq(userPlayback.userId, users.id))
-        .innerJoin(mediaItems, eq(userPlayback.itemId, mediaItems.id))
+        .innerJoin(mediaItems, and(eq(userPlayback.itemId, mediaItems.id), heldItem))
+        .where(isNull(userPlayback.deletedAt))
         .orderBy(desc(userPlayback.updatedAt))
         .limit(20);
 
@@ -519,7 +521,7 @@ export function createJellyfinHostRoutes(options?: ServiceOptions): Hono<HostEnv
           Name: `${user.username} ${action} ${item.title}`,
           Type: pb.isPlayed ? 'VideoPlaybackStopped' : 'VideoPlayback',
           ItemId: item.id,
-          Date: pb.lastPlayedAt ?? pb.updatedAt,
+          Date: new Date(pb.lastPlayedAt ?? pb.updatedAt).toISOString(),
           UserId: user.id,
           Severity: 'Information',
         });

@@ -1,8 +1,24 @@
-import { asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull } from 'drizzle-orm';
 import { Hono, type MiddlewareHandler } from 'hono';
 import { deleteSetting, maskSecret, upsertSetting } from '../config/runtime';
-import { deleteUserData, extractJellyfinAuth, syncAllLiveTv } from '@tftt/airfin-core';
-import { libraries, liveTvSources, playbackHistory, storageConfigs, syncState, userSessions, users } from '../db';
+import {
+  deleteUserData,
+  extractJellyfinAuth,
+  generateId as generateCatalogId,
+  syncAllLiveTv,
+} from '@tftt/airfin-core';
+import {
+  COLLECTION_TYPES,
+  libraries,
+  liveTvSources,
+  mediaItems,
+  playbackHistory,
+  storageConfigs,
+  syncState,
+  userSessions,
+  users,
+  type LibraryRow,
+} from '../db';
 import { GoogleDriveProvider } from '../storage/gdrive';
 import { MockStorageProvider } from '../storage/mock';
 import type { AppContext } from '../types/context';
@@ -12,6 +28,18 @@ import { generateId, generateToken, hashPassword, timingSafeEqual } from '../uti
 const GOOGLE_OAUTH_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const DRIVE_READONLY_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+
+const toIso = (instant: number): string => new Date(instant).toISOString();
+
+const libraryJson = (library: LibraryRow) => ({
+  id: library.id,
+  name: library.name,
+  collectionType: library.collectionType,
+  storageId: library.storageId,
+  rootFolderId: library.rootFolderId,
+  createdAt: toIso(library.createdAt),
+  updatedAt: toIso(library.updatedAt),
+});
 
 const requireAdminAuth: MiddlewareHandler<AppContext> = async (c, next) => {
   const authHeader = c.req.header('Authorization') ?? '';
@@ -74,7 +102,7 @@ export function createAdminRoutes(): Hono<AppContext> {
     const db = c.get('db');
     const [allUsers, allLibs, dbStorages] = await Promise.all([
       db.select({ id: users.id }).from(users),
-      db.select({ id: libraries.id }).from(libraries),
+      db.select({ id: libraries.id }).from(libraries).where(isNull(libraries.deletedAt)),
       db.select({ id: storageConfigs.id }).from(storageConfigs),
     ]);
     const settings = c.get('runtimeSettings');
@@ -727,14 +755,18 @@ export function createAdminRoutes(): Hono<AppContext> {
 
   app.get('/api/admin/libraries', async (c) => {
     const db = c.get('db');
-    const rows = await db.select().from(libraries).orderBy(asc(libraries.name));
-    return c.json({ libraries: rows });
+    const rows = await db
+      .select()
+      .from(libraries)
+      .where(isNull(libraries.deletedAt))
+      .orderBy(asc(libraries.name));
+    return c.json({ libraries: rows.map(libraryJson) });
   });
 
   app.post('/api/admin/libraries', async (c) => {
     const body = (await c.req.json()) as {
       name?: string;
-      collectionType?: 'movies' | 'tvshows';
+      collectionType?: LibraryRow['collectionType'];
       storageId?: string;
       rootFolderId?: string;
     };
@@ -742,15 +774,14 @@ export function createAdminRoutes(): Hono<AppContext> {
     if (!body.name || !body.collectionType || !body.storageId) {
       return c.json({ error: 'name, collectionType, and storageId are required' }, 400);
     }
-    if (body.collectionType !== 'movies' && body.collectionType !== 'tvshows') {
-      return c.json({ error: "collectionType must be 'movies' or 'tvshows'" }, 400);
+    if (!COLLECTION_TYPES.includes(body.collectionType)) {
+      return c.json({ error: `collectionType must be one of ${COLLECTION_TYPES.join(', ')}` }, 400);
     }
 
     const db = c.get('db');
-    const now = new Date().toISOString();
-    const id = generateId();
+    const now = Date.now();
     const row = {
-      id,
+      id: generateCatalogId(),
       name: body.name.trim(),
       collectionType: body.collectionType,
       storageId: body.storageId.trim(),
@@ -760,16 +791,29 @@ export function createAdminRoutes(): Hono<AppContext> {
     };
 
     await db.insert(libraries).values(row);
-    return c.json({ library: row }, 201);
+    return c.json({ library: libraryJson({ ...row, deletedAt: null }) }, 201);
   });
 
   app.delete('/api/admin/libraries/:id', async (c) => {
     const id = c.req.param('id');
     const db = c.get('db');
-    const [existing] = await db.select().from(libraries).where(eq(libraries.id, id)).limit(1);
+    const [existing] = await db
+      .select()
+      .from(libraries)
+      .where(and(eq(libraries.id, id), isNull(libraries.deletedAt)))
+      .limit(1);
     if (!existing) return c.json({ error: 'Library not found' }, 404);
 
-    await db.delete(libraries).where(eq(libraries.id, id));
+    const catalog = c.get('catalog');
+    const topLevel = await db
+      .select({ id: mediaItems.id })
+      .from(mediaItems)
+      .where(
+        and(eq(mediaItems.libraryId, id), isNull(mediaItems.parentId), isNull(mediaItems.deletedAt)),
+      );
+    for (const item of topLevel) await catalog.removeItem(item.id);
+    const now = Date.now();
+    await db.update(libraries).set({ deletedAt: now, updatedAt: now }).where(eq(libraries.id, id));
     return c.json({ ok: true, deletedId: id });
   });
 
@@ -808,7 +852,7 @@ export function createAdminRoutes(): Hono<AppContext> {
       return c.json({ error: 'Valid numeric tmdbId is required' }, 400);
     }
 
-    const updated = await c.get('catalog').fixItemTmdb(itemId, Number(body.tmdbId));
+    const updated = await c.get('catalog').identifyItem(itemId, Number(body.tmdbId));
     if (!updated) return c.json({ error: 'Media item not found' }, 404);
 
     return c.json({ ok: true, item: updated });
@@ -852,9 +896,10 @@ export function createAdminRoutes(): Hono<AppContext> {
     const rows = await db
       .select()
       .from(playbackHistory)
+      .where(isNull(playbackHistory.deletedAt))
       .orderBy(desc(playbackHistory.stoppedAt));
     const totalPlays = rows.length;
-    const completedPlays = rows.filter((r) => r.completed).length;
+    const completedPlays = rows.filter((r) => r.isCompleted).length;
     const totalMinutes = Math.round(rows.reduce((s, r) => s + r.playedSeconds, 0) / 60);
 
     const byItem = new Map<string, { itemId: string; title: string; plays: number }>();
@@ -872,13 +917,25 @@ export function createAdminRoutes(): Hono<AppContext> {
       completedPlays,
       totalMinutes,
       topItems,
-      recent: rows.slice(0, 50),
+      recent: rows.slice(0, 50).map((r) => ({ ...r, stoppedAt: toIso(r.stoppedAt) })),
     });
   });
 
   app.get('/api/admin/livetv/sources', async (c) => {
-    const sources = await c.get('db').select().from(liveTvSources).orderBy(asc(liveTvSources.name));
-    return c.json({ sources });
+    const rows = await c
+      .get('db')
+      .select()
+      .from(liveTvSources)
+      .where(isNull(liveTvSources.deletedAt))
+      .orderBy(asc(liveTvSources.name));
+    return c.json({
+      sources: rows.map((source) => ({
+        ...source,
+        lastSyncedAt: source.lastSyncedAt === null ? null : toIso(source.lastSyncedAt),
+        createdAt: toIso(source.createdAt),
+        updatedAt: toIso(source.updatedAt),
+      })),
+    });
   });
 
   app.post('/api/admin/livetv/sync', async (c) => {
@@ -916,6 +973,7 @@ export function createAdminRoutes(): Hono<AppContext> {
         size?: number;
         mimeType?: string;
         content?: string;
+        url?: string;
       }>;
     };
     const added = [];

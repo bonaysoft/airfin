@@ -14,6 +14,9 @@ export interface MockFileEntry {
   size: number;
   mimeType?: string;
   content?: string;
+  // Where the file plays from. Without it the file gets a placeholder address that no
+  // player can open.
+  url?: string;
   modifiedTime: string;
 }
 
@@ -114,6 +117,7 @@ export class MockStorageProvider implements StorageProvider {
     size?: number;
     mimeType?: string;
     content?: string;
+    url?: string;
   }): Promise<MockFileEntry> {
     const state = await this.loadState();
     const normPath = normalizePath(input.path);
@@ -123,6 +127,7 @@ export class MockStorageProvider implements StorageProvider {
       size: input.size ?? (input.content ? new TextEncoder().encode(input.content).byteLength : 1024 * 1024 * 500),
       mimeType: input.mimeType,
       content: input.content,
+      url: input.url,
       modifiedTime: new Date().toISOString(),
     };
     state.version += 1;
@@ -267,6 +272,7 @@ export class MockStorageProvider implements StorageProvider {
     if (!entry) {
       throw new Error(`Mock file not found: ${remoteId}`);
     }
+    if (entry.url) return entry.url;
     return `https://mock-drive.airfin.local/v3/files/${encodeURIComponent(remoteId)}?alt=media&access_token=mock-direct-token`;
   }
 

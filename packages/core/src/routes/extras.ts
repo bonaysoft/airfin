@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
 import type { Context, Hono } from 'hono';
 import { requireJellyfinAuth } from '../auth';
 import { resolveTargetUserId } from '../user-ids';
@@ -6,14 +6,18 @@ import type { JellyfinEnv, JellyfinUser } from '../context';
 import type { JellyfinDatabase } from '../db';
 import { formatBaseItemDto } from '../dto';
 import { generateId } from '../ids';
+import { EXTERNAL_ID_PROVIDERS, heldItem, liveItem } from '../items';
 import {
   customListItems,
   customLists,
   libraries,
+  mediaItemExternalIds,
   mediaItems,
   userPlayback,
   userPreferences,
+  ITEM_TYPES,
   type CustomListRow,
+  type ItemType,
   type MediaItemRow,
 } from '../schema';
 
@@ -64,20 +68,24 @@ export async function loadCustomListSummaryMap(
   const entries = await db
     .select({
       listId: customListItems.listId,
-      posterPath: mediaItems.posterPath,
-      backdropPath: mediaItems.backdropPath,
-      stillPath: mediaItems.stillPath,
+      details: mediaItems.details,
     })
     .from(customListItems)
     .innerJoin(mediaItems, eq(customListItems.itemId, mediaItems.id))
-    .where(inArray(customListItems.listId, listIds))
+    .where(
+      and(
+        inArray(customListItems.listId, listIds),
+        isNull(customListItems.deletedAt),
+        heldItem,
+      ),
+    )
     .orderBy(asc(customListItems.position));
 
   for (const e of entries) {
     const cur = map.get(e.listId) ?? { childCount: 0, posterPath: null, backdropPath: null };
     cur.childCount += 1;
-    if (!cur.posterPath) cur.posterPath = e.posterPath ?? e.stillPath ?? null;
-    if (!cur.backdropPath) cur.backdropPath = e.backdropPath ?? e.stillPath ?? null;
+    if (!cur.posterPath) cur.posterPath = e.details.posterPath ?? e.details.stillPath ?? null;
+    if (!cur.backdropPath) cur.backdropPath = e.details.backdropPath ?? e.details.stillPath ?? null;
     map.set(e.listId, cur);
   }
   return map;
@@ -93,8 +101,8 @@ export function formatCustomListDto(
   const fallbackPoster = typeof summary === 'object' ? summary.posterPath : null;
   const fallbackBackdrop = typeof summary === 'object' ? summary.backdropPath : null;
 
-  const primaryTag = imagePathToTag(list.posterPath ?? fallbackPoster, 'primary');
-  const backdropTag = imagePathToTag(list.backdropPath ?? fallbackBackdrop, 'backdrop');
+  const primaryTag = imagePathToTag(list.details.posterPath ?? fallbackPoster, 'primary');
+  const backdropTag = imagePathToTag(list.details.backdropPath ?? fallbackBackdrop, 'backdrop');
 
   return {
     Name: list.name,
@@ -103,8 +111,8 @@ export function formatCustomListDto(
     Type: list.kind, // 'Playlist' | 'BoxSet'
     IsFolder: true,
     MediaType: 'Video',
-    Overview: list.overview ?? undefined,
-    DateCreated: list.createdAt,
+    Overview: list.details.overview,
+    DateCreated: new Date(list.createdAt).toISOString(),
     ChildCount: childCount,
     CanDelete: true,
     ProviderIds: list.tmdbCollectionId ? { Tmdb: String(list.tmdbCollectionId) } : {},
@@ -122,12 +130,39 @@ export function formatCustomListDto(
 
 const EXTRA_FAVORITES_PREF_KEY = 'favorites:extra';
 
-export async function loadExtraFavorites(db: JellyfinDatabase, userId: string): Promise<Set<string>> {
+async function loadPreference(db: JellyfinDatabase, userId: string, prefKey: string) {
   const [row] = await db
     .select()
     .from(userPreferences)
-    .where(and(eq(userPreferences.userId, userId), eq(userPreferences.prefKey, EXTRA_FAVORITES_PREF_KEY)))
+    .where(
+      and(
+        eq(userPreferences.userId, userId),
+        eq(userPreferences.prefKey, prefKey),
+        isNull(userPreferences.deletedAt),
+      ),
+    )
     .limit(1);
+  return row;
+}
+
+async function savePreference(
+  db: JellyfinDatabase,
+  userId: string,
+  prefKey: string,
+  dataJson: string,
+): Promise<void> {
+  const now = Date.now();
+  await db
+    .insert(userPreferences)
+    .values({ userId, prefKey, dataJson, createdAt: now, updatedAt: now })
+    .onConflictDoUpdate({
+      target: [userPreferences.userId, userPreferences.prefKey],
+      set: { dataJson, updatedAt: now, deletedAt: null },
+    });
+}
+
+export async function loadExtraFavorites(db: JellyfinDatabase, userId: string): Promise<Set<string>> {
+  const row = await loadPreference(db, userId, EXTRA_FAVORITES_PREF_KEY);
   if (!row) return new Set();
   try {
     const parsed = JSON.parse(row.dataJson);
@@ -149,40 +184,14 @@ export async function setExtraFavorite(
   if (isFavorite) favs.add(itemId);
   else favs.delete(itemId);
 
-  const now = new Date().toISOString();
-  const dataJson = JSON.stringify(Array.from(favs));
-  const [existing] = await db
-    .select({ prefKey: userPreferences.prefKey })
-    .from(userPreferences)
-    .where(and(eq(userPreferences.userId, userId), eq(userPreferences.prefKey, EXTRA_FAVORITES_PREF_KEY)))
-    .limit(1);
-
-  if (existing) {
-    await db
-      .update(userPreferences)
-      .set({ dataJson, updatedAt: now })
-      .where(
-        and(eq(userPreferences.userId, userId), eq(userPreferences.prefKey, EXTRA_FAVORITES_PREF_KEY)),
-      );
-  } else {
-    await db.insert(userPreferences).values({
-      userId,
-      prefKey: EXTRA_FAVORITES_PREF_KEY,
-      dataJson,
-      updatedAt: now,
-    });
-  }
+  await savePreference(db, userId, EXTRA_FAVORITES_PREF_KEY, JSON.stringify(Array.from(favs)));
 }
 
 export async function loadUserConfigOverride(
   db: JellyfinDatabase,
   userId: string,
 ): Promise<Record<string, unknown> | null> {
-  const [row] = await db
-    .select()
-    .from(userPreferences)
-    .where(and(eq(userPreferences.userId, userId), eq(userPreferences.prefKey, 'config')))
-    .limit(1);
+  const row = await loadPreference(db, userId, 'config');
   if (!row) return null;
   try {
     return JSON.parse(row.dataJson) as Record<string, unknown>;
@@ -192,7 +201,7 @@ export async function loadUserConfigOverride(
 }
 
 async function getPermittedLibraryIds(db: JellyfinDatabase, user: JellyfinUser): Promise<string[]> {
-  const allLibs = await db.select().from(libraries);
+  const allLibs = await db.select().from(libraries).where(isNull(libraries.deletedAt));
   const allowed = user.allowedLibraryIds;
   if (allowed === null) return allLibs.map((l) => l.id);
   return allLibs.filter((l) => allowed.includes(l.id)).map((l) => l.id);
@@ -204,6 +213,11 @@ function parseIdsCsv(raw?: string): string[] {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+}
+
+function parseTypesCsv(...raws: Array<string | undefined>): ItemType[] {
+  const wanted = new Set(raws.flatMap((raw) => parseIdsCsv(raw)));
+  return ITEM_TYPES.filter((type) => wanted.has(type));
 }
 
 export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
@@ -225,12 +239,7 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
     const client = c.req.query('client') || c.req.query('Client') || 'emby';
     const prefKey = `display:${prefId}:${client}`;
 
-    const [saved] = await c
-      .get('db')
-      .select()
-      .from(userPreferences)
-      .where(and(eq(userPreferences.userId, targetId), eq(userPreferences.prefKey, prefKey)))
-      .limit(1);
+    const saved = await loadPreference(c.get('db'), targetId, prefKey);
 
     const defaults = {
       Id: prefId,
@@ -264,28 +273,7 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
     const client = c.req.query('client') || c.req.query('Client') || 'emby';
     const prefKey = `display:${prefId}:${client}`;
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-    const now = new Date().toISOString();
-    const db = c.get('db');
-
-    const [existing] = await db
-      .select()
-      .from(userPreferences)
-      .where(and(eq(userPreferences.userId, targetId), eq(userPreferences.prefKey, prefKey)))
-      .limit(1);
-
-    if (existing) {
-      await db
-        .update(userPreferences)
-        .set({ dataJson: JSON.stringify(body), updatedAt: now })
-        .where(and(eq(userPreferences.userId, targetId), eq(userPreferences.prefKey, prefKey)));
-    } else {
-      await db.insert(userPreferences).values({
-        userId: targetId,
-        prefKey,
-        dataJson: JSON.stringify(body),
-        updatedAt: now,
-      });
-    }
+    await savePreference(c.get('db'), targetId, prefKey, JSON.stringify(body));
     return c.body(null, 204);
   });
 
@@ -293,28 +281,7 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
     const targetId = await resolveReqUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
     const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
-    const now = new Date().toISOString();
-    const db = c.get('db');
-
-    const [existing] = await db
-      .select()
-      .from(userPreferences)
-      .where(and(eq(userPreferences.userId, targetId), eq(userPreferences.prefKey, 'config')))
-      .limit(1);
-
-    if (existing) {
-      await db
-        .update(userPreferences)
-        .set({ dataJson: JSON.stringify(body), updatedAt: now })
-        .where(and(eq(userPreferences.userId, targetId), eq(userPreferences.prefKey, 'config')));
-    } else {
-      await db.insert(userPreferences).values({
-        userId: targetId,
-        prefKey: 'config',
-        dataJson: JSON.stringify(body),
-        updatedAt: now,
-      });
-    }
+    await savePreference(c.get('db'), targetId, 'config', JSON.stringify(body));
     return c.body(null, 204);
   };
 
@@ -341,21 +308,26 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
       : permittedLibs;
     if (targetLibs.length === 0) return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
 
+    const includeTypes = parseTypesCsv(
+      c.req.query('IncludeItemTypes'),
+      c.req.query('includeItemTypes'),
+    );
     const rows = await db
-      .select({ genresJson: mediaItems.genresJson })
+      .select({ details: mediaItems.details })
       .from(mediaItems)
-      .where(inArray(mediaItems.libraryId, targetLibs));
+      .where(
+        and(
+          heldItem,
+          inArray(mediaItems.libraryId, targetLibs),
+          includeTypes.length > 0 ? inArray(mediaItems.type, includeTypes) : undefined,
+        ),
+      );
 
     const genreCounts = new Map<string, number>();
     for (const r of rows) {
-      if (!r.genresJson) continue;
-      try {
-        for (const g of JSON.parse(r.genresJson) as string[]) {
-          const trimmed = g.trim();
-          if (trimmed) genreCounts.set(trimmed, (genreCounts.get(trimmed) ?? 0) + 1);
-        }
-      } catch {
-        // ignore
+      for (const g of r.details.genres ?? []) {
+        const trimmed = g.trim();
+        if (trimmed) genreCounts.set(trimmed, (genreCounts.get(trimmed) ?? 0) + 1);
       }
     }
 
@@ -411,46 +383,34 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
     const searchTerm = (c.req.query('SearchTerm') || c.req.query('searchTerm') || '').trim().toLowerCase();
 
     const rows = await db
-      .select({ peopleJson: mediaItems.peopleJson })
+      .select({ details: mediaItems.details })
       .from(mediaItems)
-      .where(inArray(mediaItems.libraryId, permittedLibs));
+      .where(and(heldItem, inArray(mediaItems.libraryId, permittedLibs)));
 
     const peopleMap = new Map<
       string,
       { id: string; name: string; type: string; primaryImageTag?: string }
     >();
     for (const r of rows) {
-      if (!r.peopleJson) continue;
-      try {
-        const list = JSON.parse(r.peopleJson) as Array<{
-          Id?: string;
-          Name?: string;
-          name?: string;
-          Type?: string;
-          type?: string;
-          PrimaryImageTag?: string;
-        }>;
-        for (const p of list) {
-          const name = (p.Name ?? p.name ?? '').trim();
-          if (!name) continue;
-          const key = name.toLowerCase();
-          if (searchTerm && !key.includes(searchTerm)) continue;
-          const existing = peopleMap.get(key);
-          const id = p.Id && /^\d+$/.test(String(p.Id)) ? String(p.Id) : makePersonId(name);
-          if (!existing) {
-            peopleMap.set(key, {
-              id,
-              name,
-              type: p.Type ?? p.type ?? 'Actor',
-              primaryImageTag: p.PrimaryImageTag || undefined,
-            });
-          } else if (!existing.primaryImageTag && p.PrimaryImageTag) {
-            existing.primaryImageTag = p.PrimaryImageTag;
-            if (/^\d+$/.test(id)) existing.id = id;
-          }
+      for (const p of r.details.people ?? []) {
+        const name = String(p['Name'] ?? p['name'] ?? '').trim();
+        if (!name) continue;
+        const key = name.toLowerCase();
+        if (searchTerm && !key.includes(searchTerm)) continue;
+        const primaryImageTag = p['PrimaryImageTag'] ? String(p['PrimaryImageTag']) : undefined;
+        const existing = peopleMap.get(key);
+        const id = p['Id'] && /^\d+$/.test(String(p['Id'])) ? String(p['Id']) : makePersonId(name);
+        if (!existing) {
+          peopleMap.set(key, {
+            id,
+            name,
+            type: String(p['Type'] ?? p['type'] ?? 'Actor'),
+            primaryImageTag,
+          });
+        } else if (!existing.primaryImageTag && primaryImageTag) {
+          existing.primaryImageTag = primaryImageTag;
+          if (/^\d+$/.test(id)) existing.id = id;
         }
-      } catch {
-        // ignore
       }
     }
 
@@ -511,18 +471,29 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
     const permittedLibs = await getPermittedLibraryIds(db, targetUser);
     if (permittedLibs.length === 0) return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
 
-    const typeParam = (c.req.query('Type') || c.req.query('type') || '')
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const targetTypes = typeParam.length > 0 ? typeParam : ['Movie', 'Series'];
+    const parentId = c.req.query('ParentId') || c.req.query('parentId');
+    const targetLibs = parentId ? permittedLibs.filter((id) => id === parentId) : permittedLibs;
+    if (targetLibs.length === 0) return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
+
+    const targetTypes = parseTypesCsv(
+      c.req.query('Type'),
+      c.req.query('type'),
+      c.req.query('IncludeItemTypes'),
+      c.req.query('includeItemTypes'),
+    );
     const limit = Math.min(50, Math.max(1, Number(c.req.query('Limit') || c.req.query('limit') || 20)));
 
     const rows = await db
       .select()
       .from(mediaItems)
-      .where(and(inArray(mediaItems.libraryId, permittedLibs), inArray(mediaItems.type, targetTypes)))
-      .orderBy(desc(mediaItems.communityRating), desc(mediaItems.dateAdded))
+      .where(
+        and(
+          heldItem,
+          inArray(mediaItems.libraryId, targetLibs),
+          targetTypes.length > 0 ? inArray(mediaItems.type, targetTypes) : isNull(mediaItems.parentId),
+        ),
+      )
+      .orderBy(desc(mediaItems.communityRating), desc(mediaItems.addedAt))
       .limit(limit);
 
     const serverId = c.get('server').id;
@@ -559,8 +530,8 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
     const movies = await db
       .select()
       .from(mediaItems)
-      .where(and(inArray(mediaItems.libraryId, targetLibs), eq(mediaItems.type, 'Movie')))
-      .orderBy(desc(mediaItems.communityRating), desc(mediaItems.dateAdded))
+      .where(and(heldItem, inArray(mediaItems.libraryId, targetLibs), eq(mediaItems.type, 'Movie')))
+      .orderBy(desc(mediaItems.communityRating), desc(mediaItems.addedAt))
       .limit(60);
 
     if (movies.length === 0) return c.json([]);
@@ -568,15 +539,10 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
     // Group top genres into recommendation shelves
     const byGenre = new Map<string, MediaItemRow[]>();
     for (const m of movies) {
-      if (!m.genresJson) continue;
-      try {
-        for (const g of JSON.parse(m.genresJson) as string[]) {
-          const list = byGenre.get(g) ?? [];
-          if (list.length < itemLimit) list.push(m);
-          byGenre.set(g, list);
-        }
-      } catch {
-        // ignore
+      for (const g of m.details.genres ?? []) {
+        const list = byGenre.get(g) ?? [];
+        if (list.length < itemLimit) list.push(m);
+        byGenre.set(g, list);
       }
     }
 
@@ -604,21 +570,22 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
     const existing = await db
       .select()
       .from(customListItems)
-      .where(eq(customListItems.listId, listId))
+      .where(and(eq(customListItems.listId, listId), isNull(customListItems.deletedAt)))
       .orderBy(asc(customListItems.position));
 
     let nextPos = existing.length > 0 ? existing[existing.length - 1]!.position + 1 : 0;
-    const now = new Date().toISOString();
+    const now = Date.now();
 
     for (const itemId of itemIds) {
-      const [item] = await db.select({ id: mediaItems.id }).from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+      const [item] = await db.select({ id: mediaItems.id }).from(mediaItems).where(and(liveItem, eq(mediaItems.id, itemId))).limit(1);
       if (!item) continue;
       await db.insert(customListItems).values({
         id: generateId(),
         listId,
         itemId,
         position: nextPos++,
-        addedAt: now,
+        createdAt: now,
+        updatedAt: now,
       });
     }
   }
@@ -639,14 +606,14 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
     ];
 
     const id = generateId();
-    const now = new Date().toISOString();
+    const now = Date.now();
     const db = c.get('db');
     await db.insert(customLists).values({
       id,
       kind: 'Playlist',
       ownerUserId: currentUser.id,
       name,
-      overview: null,
+      details: {},
       createdAt: now,
       updatedAt: now,
     });
@@ -660,7 +627,13 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
       .get('db')
       .select()
       .from(customLists)
-      .where(and(eq(customLists.id, playlistId), eq(customLists.kind, 'Playlist')))
+      .where(
+        and(
+          eq(customLists.id, playlistId),
+          eq(customLists.kind, 'Playlist'),
+          isNull(customLists.deletedAt),
+        ),
+      )
       .limit(1);
     if (!list) return { error: c.json({ error: 'Playlist not found' }, 404), list: null };
     if (!currentUser.isAdmin && list.ownerUserId && list.ownerUserId !== currentUser.id) {
@@ -683,7 +656,13 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
       .select({ entry: customListItems, item: mediaItems })
       .from(customListItems)
       .innerJoin(mediaItems, eq(customListItems.itemId, mediaItems.id))
-      .where(eq(customListItems.listId, playlistId))
+      .where(
+        and(
+          eq(customListItems.listId, playlistId),
+          isNull(customListItems.deletedAt),
+          heldItem,
+        ),
+      )
       .orderBy(asc(customListItems.position));
 
     const startIndex = Math.max(0, Number(c.req.query('StartIndex') || c.req.query('startIndex') || 0));
@@ -696,7 +675,13 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
       const pbs = await db
         .select()
         .from(userPlayback)
-        .where(and(eq(userPlayback.userId, targetId), inArray(userPlayback.itemId, itemIds)));
+        .where(
+          and(
+            eq(userPlayback.userId, targetId),
+            inArray(userPlayback.itemId, itemIds),
+            isNull(userPlayback.deletedAt),
+          ),
+        );
       for (const pb of pbs) pbMap.set(pb.itemId, pb);
     }
 
@@ -729,10 +714,18 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
     if (error) return error;
     const entryIds = parseIdsCsv(c.req.query('EntryIds') || c.req.query('entryIds'));
     if (entryIds.length > 0) {
+      const now = Date.now();
       await c
         .get('db')
-        .delete(customListItems)
-        .where(and(eq(customListItems.listId, playlistId), inArray(customListItems.id, entryIds)));
+        .update(customListItems)
+        .set({ deletedAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(customListItems.listId, playlistId),
+            inArray(customListItems.id, entryIds),
+            isNull(customListItems.deletedAt),
+          ),
+        );
     }
     return c.body(null, 204);
   });
@@ -747,22 +740,28 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
 
     const db = c.get('db');
     const rows = await db
-      .select()
+      .select({ entry: customListItems, held: mediaItems.id })
       .from(customListItems)
-      .where(eq(customListItems.listId, playlistId))
+      .leftJoin(mediaItems, and(eq(customListItems.itemId, mediaItems.id), heldItem))
+      .where(and(eq(customListItems.listId, playlistId), isNull(customListItems.deletedAt)))
       .orderBy(asc(customListItems.position));
 
-    const idx = rows.findIndex((r) => r.id === entryId);
-    if (idx < 0) return c.body(null, 204);
+    const moved = rows.find((r) => r.entry.id === entryId);
+    if (!moved) return c.body(null, 204);
 
-    const [moved] = rows.splice(idx, 1);
-    rows.splice(Math.min(newIndex, rows.length), 0, moved!);
+    // The client counts only the entries it is shown, so the new index is among those.
+    const rest = rows.filter((r) => r !== moved);
+    const shown = rest.filter((r) => r.held !== null);
+    const before = shown[newIndex];
+    rest.splice(before ? rest.indexOf(before) : rest.length, 0, moved);
 
-    for (let i = 0; i < rows.length; i++) {
+    const now = Date.now();
+    for (const [position, { entry }] of rest.entries()) {
+      if (entry.position === position) continue;
       await db
         .update(customListItems)
-        .set({ position: i })
-        .where(eq(customListItems.id, rows[i]!.id));
+        .set({ position, updatedAt: now })
+        .where(eq(customListItems.id, entry.id));
     }
     return c.body(null, 204);
   });
@@ -785,14 +784,14 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
     ];
 
     const id = generateId();
-    const now = new Date().toISOString();
+    const now = Date.now();
     const db = c.get('db');
     await db.insert(customLists).values({
       id,
       kind: 'BoxSet',
       ownerUserId: currentUser.id,
       name,
-      overview: null,
+      details: {},
       source: 'manual',
       createdAt: now,
       updatedAt: now,
@@ -811,7 +810,7 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
     const existing = await db
       .select({ itemId: customListItems.itemId })
       .from(customListItems)
-      .where(eq(customListItems.listId, collectionId));
+      .where(and(eq(customListItems.listId, collectionId), isNull(customListItems.deletedAt)));
     const existingSet = new Set(existing.map((e) => e.itemId));
     const fresh = ids.filter((id) => !existingSet.has(id));
     await addItemsToCustomList(db, collectionId, fresh);
@@ -823,10 +822,18 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
     if (!collectionId) return c.json({ error: 'Collection not found' }, 404);
     const ids = parseIdsCsv(c.req.query('Ids') || c.req.query('ids'));
     if (ids.length > 0) {
+      const now = Date.now();
       await c
         .get('db')
-        .delete(customListItems)
-        .where(and(eq(customListItems.listId, collectionId), inArray(customListItems.itemId, ids)));
+        .update(customListItems)
+        .set({ deletedAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(customListItems.listId, collectionId),
+            inArray(customListItems.itemId, ids),
+            isNull(customListItems.deletedAt),
+          ),
+        );
     }
     return c.body(null, 204);
   });
@@ -849,37 +856,49 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
       ProviderIds?: Record<string, string | null>;
     };
 
-    const [list] = await db.select().from(customLists).where(eq(customLists.id, itemId)).limit(1);
+    const [list] = await db
+      .select()
+      .from(customLists)
+      .where(and(eq(customLists.id, itemId), isNull(customLists.deletedAt)))
+      .limit(1);
     if (list) {
       if (!currentUser.isAdmin && list.ownerUserId && list.ownerUserId !== currentUser.id) {
         return c.json({ error: 'Forbidden' }, 403);
       }
       const nextName = typeof body.Name === 'string' && body.Name.trim() ? body.Name.trim() : list.name;
-      const nextOverview = body.Overview !== undefined ? body.Overview : list.overview;
+      const overview = body.Overview !== undefined ? body.Overview || undefined : list.details.overview;
       await db
         .update(customLists)
         .set({
           name: nextName,
-          overview: nextOverview,
-          updatedAt: new Date().toISOString(),
+          details: { ...list.details, overview },
+          updatedAt: Date.now(),
         })
         .where(eq(customLists.id, itemId));
       return c.body(null, 204);
     }
 
-    const [lib] = await db.select().from(libraries).where(eq(libraries.id, itemId)).limit(1);
+    const [lib] = await db
+      .select()
+      .from(libraries)
+      .where(and(eq(libraries.id, itemId), isNull(libraries.deletedAt)))
+      .limit(1);
     if (lib) {
       if (!currentUser.isAdmin) return c.json({ error: 'Admin privileges required' }, 403);
       const nextName =
         typeof body.Name === 'string' && body.Name.trim() ? body.Name.trim() : lib.name;
       await db
         .update(libraries)
-        .set({ name: nextName, updatedAt: new Date().toISOString() })
+        .set({ name: nextName, updatedAt: Date.now() })
         .where(eq(libraries.id, itemId));
       return c.body(null, 204);
     }
 
-    const [media] = await db.select().from(mediaItems).where(eq(mediaItems.id, itemId)).limit(1);
+    const [media] = await db
+      .select()
+      .from(mediaItems)
+      .where(and(liveItem, eq(mediaItems.id, itemId)))
+      .limit(1);
     if (!media) return c.json({ error: 'Item not found' }, 404);
     if (!currentUser.isAdmin) return c.json({ error: 'Admin privileges required' }, 403);
 
@@ -890,15 +909,45 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
         ? body.ForcedSortName.trim().toLowerCase()
         : nextTitle.replace(/^(?:the|a|an)\s+/i, '').trim().toLowerCase();
 
+    const providerIdChanges: Array<{ provider: string; externalId: string | null }> = [];
     const rawTmdb = body.ProviderIds?.Tmdb ?? body.ProviderIds?.tmdb;
-    const nextTmdbId =
-      rawTmdb !== undefined
-        ? rawTmdb && Number.isFinite(Number(rawTmdb))
-          ? Number(rawTmdb)
-          : null
-        : media.tmdbId;
+    const tmdbProvider =
+      media.type === 'Movie'
+        ? EXTERNAL_ID_PROVIDERS.tmdbMovie
+        : media.type === 'Series'
+          ? EXTERNAL_ID_PROVIDERS.tmdbTv
+          : null;
+    if (rawTmdb !== undefined && tmdbProvider) {
+      providerIdChanges.push({
+        provider: tmdbProvider,
+        externalId: rawTmdb && Number.isFinite(Number(rawTmdb)) ? String(Number(rawTmdb)) : null,
+      });
+    }
     const rawImdb = body.ProviderIds?.Imdb ?? body.ProviderIds?.imdb;
-    const nextImdbId = rawImdb !== undefined ? (rawImdb?.trim() || null) : media.imdbId;
+    if (rawImdb !== undefined) {
+      providerIdChanges.push({
+        provider: EXTERNAL_ID_PROVIDERS.imdb,
+        externalId: rawImdb?.trim() || null,
+      });
+    }
+
+    for (const { provider, externalId } of providerIdChanges) {
+      if (!externalId) continue;
+      const [holder] = await db
+        .select({ itemId: mediaItemExternalIds.itemId })
+        .from(mediaItemExternalIds)
+        .where(
+          and(
+            eq(mediaItemExternalIds.provider, provider),
+            eq(mediaItemExternalIds.externalId, externalId),
+            isNull(mediaItemExternalIds.deletedAt),
+          ),
+        )
+        .limit(1);
+      if (holder && holder.itemId !== media.id) {
+        return c.json({ error: `${provider} ${externalId} belongs to another item` }, 409);
+      }
+    }
 
     const nextPremiere =
       body.PremiereDate !== undefined
@@ -907,14 +956,23 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
           : null
         : media.premiereDate;
 
+    const now = Date.now();
     await db
       .update(mediaItems)
       .set({
         title: nextTitle,
-        originalTitle:
-          body.OriginalTitle !== undefined ? (body.OriginalTitle || null) : media.originalTitle,
+        details: {
+          ...media.details,
+          originalTitle:
+            body.OriginalTitle !== undefined
+              ? body.OriginalTitle || undefined
+              : media.details.originalTitle,
+          overview: body.Overview !== undefined ? body.Overview || undefined : media.details.overview,
+          genres: Array.isArray(body.Genres)
+            ? body.Genres.filter((g) => typeof g === 'string' && g.trim())
+            : media.details.genres,
+        },
         sortTitle: nextSortTitle,
-        overview: body.Overview !== undefined ? (body.Overview || null) : media.overview,
         premiereDate: nextPremiere,
         year:
           body.ProductionYear !== undefined
@@ -928,14 +986,27 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
               ? Number(body.CommunityRating)
               : null
             : media.communityRating,
-        genresJson: Array.isArray(body.Genres)
-          ? JSON.stringify(body.Genres.filter((g) => typeof g === 'string' && g.trim()))
-          : media.genresJson,
-        tmdbId: nextTmdbId,
-        imdbId: nextImdbId,
-        updatedAt: new Date().toISOString(),
+        updatedAt: now,
       })
       .where(eq(mediaItems.id, itemId));
+
+    for (const { provider, externalId } of providerIdChanges) {
+      await db
+        .update(mediaItemExternalIds)
+        .set({ deletedAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(mediaItemExternalIds.itemId, media.id),
+            eq(mediaItemExternalIds.provider, provider),
+            isNull(mediaItemExternalIds.deletedAt),
+          ),
+        );
+      if (externalId) {
+        await db
+          .insert(mediaItemExternalIds)
+          .values({ id: generateId(), itemId: media.id, provider, externalId, createdAt: now, updatedAt: now });
+      }
+    }
 
     return c.body(null, 204);
   });
@@ -946,12 +1017,17 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
     if (!itemId) return c.json({ error: 'Item not found' }, 404);
     const currentUser = c.get('currentUser')!;
     const db = c.get('db');
-    const [list] = await db.select().from(customLists).where(eq(customLists.id, itemId)).limit(1);
+    const [list] = await db
+      .select()
+      .from(customLists)
+      .where(and(eq(customLists.id, itemId), isNull(customLists.deletedAt)))
+      .limit(1);
     if (!list) return c.json({ error: 'Cannot delete media item' }, 403);
     if (!currentUser.isAdmin && list.ownerUserId !== currentUser.id) {
       return c.json({ error: 'Forbidden' }, 403);
     }
-    await db.delete(customLists).where(eq(customLists.id, itemId));
+    const now = Date.now();
+    await db.update(customLists).set({ deletedAt: now, updatedAt: now }).where(eq(customLists.id, itemId));
     return c.body(null, 204);
   });
 }

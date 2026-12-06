@@ -1,6 +1,8 @@
-import { and, eq, inArray, isNotNull } from 'drizzle-orm';
-import { customListItems, customLists, mediaItems, type MediaItemRow } from '../schema';
+import { and, eq, isNotNull, isNull } from 'drizzle-orm';
 import { generateId } from '../ids';
+import { EXTERNAL_ID_PROVIDERS, heldItem, loadExternalIds } from '../items';
+import { customLists, mediaItems, type MediaItemRow } from '../schema';
+import { reconcileListEntries } from './list-entries';
 import type { AirfinPlugin, PluginContext, PluginRunOptions, PluginRunResult } from './types';
 
 export interface TmdbBoxSetsConfig extends Record<string, unknown> {
@@ -34,7 +36,7 @@ async function reconcileCollections(
 ): Promise<PluginRunResult> {
   const { db, tmdb, config } = ctx;
   const minMovies = Math.max(1, config.minMovies || DEFAULT_CONFIG.minMovies);
-  const now = new Date().toISOString();
+  const now = Date.now();
 
   let backfilled = 0;
   let created = 0;
@@ -43,16 +45,23 @@ async function reconcileCollections(
   let itemsAdded = 0;
   let itemsRemoved = 0;
 
-  // Optional backfill: populate tmdbCollectionId on existing movies that have a tmdbId
+  // Optional backfill: populate tmdbCollectionId on existing movies that have a TMDB id
   if (options?.backfill && tmdb.isConfigured) {
     const missing = await db
       .select()
       .from(mediaItems)
-      .where(and(eq(mediaItems.type, 'Movie'), isNotNull(mediaItems.tmdbId)));
+      .where(and(heldItem, eq(mediaItems.type, 'Movie'), isNull(mediaItems.tmdbCollectionId)));
+    const externalIds = await loadExternalIds(
+      db,
+      missing.map((movie) => movie.id),
+    );
 
     for (const movie of missing) {
-      if (movie.tmdbCollectionId !== null || !movie.tmdbId) continue;
-      const meta = await tmdb.getMovie(movie.tmdbId);
+      const tmdbId = externalIds
+        .get(movie.id)
+        ?.find((id) => id.provider === EXTERNAL_ID_PROVIDERS.tmdbMovie)?.externalId;
+      if (!tmdbId) continue;
+      const meta = await tmdb.getMovie(Number(tmdbId));
       if (meta?.collection?.id) {
         await db
           .update(mediaItems)
@@ -67,7 +76,7 @@ async function reconcileCollections(
   const moviesWithCollection = await db
     .select()
     .from(mediaItems)
-    .where(and(eq(mediaItems.type, 'Movie'), isNotNull(mediaItems.tmdbCollectionId)));
+    .where(and(heldItem, eq(mediaItems.type, 'Movie'), isNotNull(mediaItems.tmdbCollectionId)));
 
   const grouped = new Map<number, MediaItemRow[]>();
   for (const movie of moviesWithCollection) {
@@ -81,7 +90,13 @@ async function reconcileCollections(
   const existingAutoLists = await db
     .select()
     .from(customLists)
-    .where(and(eq(customLists.kind, 'BoxSet'), eq(customLists.source, 'tmdb')));
+    .where(
+      and(
+        eq(customLists.kind, 'BoxSet'),
+        eq(customLists.source, 'tmdb'),
+        isNull(customLists.deletedAt),
+      ),
+    );
 
   const existingByCollectionId = new Map<number, (typeof existingAutoLists)[number]>();
   for (const list of existingAutoLists) {
@@ -102,8 +117,8 @@ async function reconcileCollections(
 
     if (!existingList) {
       const colMeta = tmdb.isConfigured ? await tmdb.getCollection(collectionId) : null;
-      const fallbackPoster = sortedMovies.find((m) => m.posterPath)?.posterPath ?? null;
-      const fallbackBackdrop = sortedMovies.find((m) => m.backdropPath)?.backdropPath ?? null;
+      const fallbackPoster = sortedMovies.find((m) => m.details.posterPath)?.details.posterPath;
+      const fallbackBackdrop = sortedMovies.find((m) => m.details.backdropPath)?.details.backdropPath;
 
       listId = generateId();
       await db.insert(customLists).values({
@@ -111,10 +126,12 @@ async function reconcileCollections(
         kind: 'BoxSet',
         ownerUserId: null,
         name: colMeta?.name ?? `${sortedMovies[0]!.title} Collection`,
-        overview: colMeta?.overview ?? null,
         tmdbCollectionId: collectionId,
-        posterPath: colMeta?.posterPath ?? fallbackPoster,
-        backdropPath: colMeta?.backdropPath ?? fallbackBackdrop,
+        details: {
+          overview: colMeta?.overview ?? undefined,
+          posterPath: colMeta?.posterPath ?? fallbackPoster,
+          backdropPath: colMeta?.backdropPath ?? fallbackBackdrop,
+        },
         source: 'tmdb',
         createdAt: now,
         updatedAt: now,
@@ -123,16 +140,18 @@ async function reconcileCollections(
     } else {
       listId = existingList.id;
       // Enrich missing metadata if TMDB is now configured
-      if ((!existingList.posterPath || !existingList.overview) && tmdb.isConfigured) {
+      if ((!existingList.details.posterPath || !existingList.details.overview) && tmdb.isConfigured) {
         const colMeta = await tmdb.getCollection(collectionId);
         if (colMeta) {
           await db
             .update(customLists)
             .set({
               name: colMeta.name || existingList.name,
-              overview: existingList.overview ?? colMeta.overview ?? null,
-              posterPath: existingList.posterPath ?? colMeta.posterPath ?? null,
-              backdropPath: existingList.backdropPath ?? colMeta.backdropPath ?? null,
+              details: {
+                overview: existingList.details.overview ?? colMeta.overview ?? undefined,
+                posterPath: existingList.details.posterPath ?? colMeta.posterPath ?? undefined,
+                backdropPath: existingList.details.backdropPath ?? colMeta.backdropPath ?? undefined,
+              },
               updatedAt: now,
             })
             .where(eq(customLists.id, listId));
@@ -141,50 +160,22 @@ async function reconcileCollections(
       }
     }
 
-    // Reconcile membership & chronological order
-    const currentEntries = await db
-      .select()
-      .from(customListItems)
-      .where(eq(customListItems.listId, listId));
-
-    const desiredIds = new Set(sortedMovies.map((m) => m.id));
-    const currentByItemId = new Map(currentEntries.map((e) => [e.itemId, e]));
-
-    // Remove entries that no longer belong to this collection
-    const toRemoveIds = currentEntries
-      .filter((e) => !desiredIds.has(e.itemId))
-      .map((e) => e.id);
-    if (toRemoveIds.length > 0) {
-      await db.delete(customListItems).where(inArray(customListItems.id, toRemoveIds));
-      itemsRemoved += toRemoveIds.length;
-    }
-
-    // Add missing movies and normalize chronological positions
-    for (let i = 0; i < sortedMovies.length; i++) {
-      const movie = sortedMovies[i]!;
-      const existingEntry = currentByItemId.get(movie.id);
-      if (!existingEntry) {
-        await db.insert(customListItems).values({
-          id: generateId(),
-          listId,
-          itemId: movie.id,
-          position: i,
-          addedAt: now,
-        });
-        itemsAdded++;
-      } else if (existingEntry.position !== i) {
-        await db
-          .update(customListItems)
-          .set({ position: i })
-          .where(eq(customListItems.id, existingEntry.id));
-      }
-    }
+    const { added, removed } = await reconcileListEntries(
+      db,
+      listId,
+      sortedMovies.map((m) => m.id),
+    );
+    itemsAdded += added;
+    itemsRemoved += removed;
   }
 
   // Delete auto-managed collections that fell below minMovies (never touch manual collections)
   for (const list of existingAutoLists) {
     if (list.tmdbCollectionId === null || !qualifyingCollectionIds.has(list.tmdbCollectionId)) {
-      await db.delete(customLists).where(eq(customLists.id, list.id));
+      await db
+        .update(customLists)
+        .set({ deletedAt: now, updatedAt: now })
+        .where(eq(customLists.id, list.id));
       deleted++;
     }
   }

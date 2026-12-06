@@ -459,10 +459,13 @@ export class TmdbClient {
   }
 }
 
+// Where an item's artwork is served from: a TMDB image path at the size asked for, or the
+// absolute URL the host stored, as it is.
 export function buildTmdbImageUrl(
   imagePath: string,
   size: 'w342' | 'w500' | 'w780' | 'w1280' | 'original' = 'w780',
 ): string {
+  if (/^https?:\/\//i.test(imagePath)) return imagePath;
   const clean = imagePath.startsWith('/') ? imagePath : `/${imagePath}`;
   return `https://image.tmdb.org/t/p/${size}${clean}`;
 }

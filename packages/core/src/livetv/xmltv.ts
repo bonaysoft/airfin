@@ -2,8 +2,8 @@ export interface ParsedXmltvProgram {
   channelTvgId: string;
   title: string;
   overview?: string;
-  startDate: string; // ISO-8601 UTC
-  endDate: string; // ISO-8601 UTC
+  startAt: number;
+  endAt: number;
   category?: string;
   iconUrl?: string;
 }
@@ -20,9 +20,9 @@ function decodeXmlEntities(input: string): string {
 }
 
 /**
- * Parses XMLTV timestamp like "20261130120000 +0800" or "20261130120000" into ISO-8601 UTC string.
+ * Parses XMLTV timestamp like "20261130120000 +0800" or "20261130120000" into UTC epoch milliseconds.
  */
-export function parseXmltvDate(raw: string): string | null {
+export function parseXmltvDate(raw: string): number | null {
   const m = raw.trim().match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})?(?:\s*([+-]\d{2}):?(\d{2})|Z)?$/i);
   if (!m) return null;
   const [, y, mo, d, h, mi, s = '00', tzH, tzM] = m;
@@ -30,7 +30,7 @@ export function parseXmltvDate(raw: string): string | null {
   const iso = `${y}-${mo}-${d}T${h}:${mi}:${s}${tz}`;
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return null;
-  return new Date(ts).toISOString();
+  return ts;
 }
 
 function extractAttr(tagAttrs: string, attrName: string): string | undefined {
@@ -76,16 +76,13 @@ export function parseXmltv(
     const stopRaw = extractAttr(attrs, 'stop');
     if (!startRaw || !stopRaw) continue;
 
-    const startDate = parseXmltvDate(startRaw);
-    const endDate = parseXmltvDate(stopRaw);
-    if (!startDate || !endDate) continue;
+    const startAt = parseXmltvDate(startRaw);
+    const endAt = parseXmltvDate(stopRaw);
+    if (startAt === null || endAt === null) continue;
+    if (endAt <= startAt) continue;
 
-    const startMs = Date.parse(startDate);
-    const endMs = Date.parse(endDate);
-    if (endMs <= startMs) continue;
-
-    if (options?.windowStartMs && endMs < options.windowStartMs) continue;
-    if (options?.windowEndMs && startMs > options.windowEndMs) continue;
+    if (options?.windowStartMs && endAt < options.windowStartMs) continue;
+    if (options?.windowEndMs && startAt > options.windowEndMs) continue;
 
     const title = extractTagText(body, 'title');
     if (!title) continue;
@@ -99,8 +96,8 @@ export function parseXmltv(
       channelTvgId,
       title,
       overview,
-      startDate,
-      endDate,
+      startAt,
+      endAt,
       category,
       iconUrl: iconUrl || undefined,
     });

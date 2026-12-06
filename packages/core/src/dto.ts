@@ -1,4 +1,5 @@
 import type { JellyfinUser } from './context';
+import { FOLDER_TYPES, formatProviderIds, mediaTypeOf, type ExternalId } from './items';
 import { toJellyfinUserId } from './user-ids';
 import type {
   LibraryRow,
@@ -53,7 +54,7 @@ export function formatLibraryViewDto(lib: LibraryRow, serverId: string) {
     Type: 'CollectionFolder',
     CollectionType: lib.collectionType,
     IsFolder: true,
-    DateCreated: lib.createdAt,
+    DateCreated: new Date(lib.createdAt).toISOString(),
     UserData: {
       PlaybackPositionTicks: 0,
       PlayCount: 0,
@@ -82,10 +83,12 @@ export function formatUserDataDto(
   return {
     PlaybackPositionTicks: positionTicks,
     PlayCount: playCount,
-    IsFavorite: playback?.isFavorite ?? false,
+    IsFavorite: Boolean(playback?.favoritedAt),
     Played: isPlayed,
     Key: item.id,
-    ...(playback?.lastPlayedAt ? { LastPlayedDate: playback.lastPlayedAt } : {}),
+    ...(playback?.lastPlayedAt
+      ? { LastPlayedDate: new Date(playback.lastPlayedAt).toISOString() }
+      : {}),
     ...(playedPercentage !== undefined ? { PlayedPercentage: playedPercentage } : {}),
     ...(extra?.unplayedItemCount !== undefined
       ? { UnplayedItemCount: extra.unplayedItemCount }
@@ -104,26 +107,33 @@ export function formatMediaSourceInfo(
   const tokenParam = token ? `&api_key=${encodeURIComponent(token)}` : '';
   const container = file.container || 'mkv';
 
-  const mediaStreams: Array<Record<string, unknown>> = [
-    {
-      Codec: 'h264',
-      Type: 'Video',
-      Index: 0,
-      IsDefault: true,
-      IsExternal: false,
-      IsForced: false,
-      DisplayTitle: 'Video',
-    },
-    {
-      Codec: 'aac',
-      Type: 'Audio',
-      Index: 1,
-      IsDefault: true,
-      IsExternal: false,
-      IsForced: false,
-      DisplayTitle: 'Audio',
-    },
-  ];
+  const isAudio = mediaTypeOf(item.type) === 'Audio';
+  const audioStream = {
+    Codec: file.mediaInfo?.audioCodec ?? (isAudio ? container : 'aac'),
+    Type: 'Audio',
+    Index: isAudio ? 0 : 1,
+    IsDefault: true,
+    IsExternal: false,
+    IsForced: false,
+    DisplayTitle: 'Audio',
+    ...(file.mediaInfo?.bitrate ? { BitRate: file.mediaInfo.bitrate } : {}),
+    ...(file.mediaInfo?.sampleRate ? { SampleRate: file.mediaInfo.sampleRate } : {}),
+    ...(file.mediaInfo?.channels ? { Channels: file.mediaInfo.channels } : {}),
+  };
+  const mediaStreams: Array<Record<string, unknown>> = isAudio
+    ? [audioStream]
+    : [
+        {
+          Codec: file.mediaInfo?.videoCodec ?? 'h264',
+          Type: 'Video',
+          Index: 0,
+          IsDefault: true,
+          IsExternal: false,
+          IsForced: false,
+          DisplayTitle: 'Video',
+        },
+        audioStream,
+      ];
 
   subtitles.forEach((sub, idx) => {
     const streamIndex = idx + 2;
@@ -168,15 +178,20 @@ export function formatMediaSourceInfo(
     RequiresOpening: false,
     RequiresClosing: false,
     SupportsProbing: false,
-    DirectStreamUrl: `/Videos/${item.id}/stream.${container}?static=true&MediaSourceId=${encodeURIComponent(
+    ...(file.mediaInfo?.bitrate ? { Bitrate: file.mediaInfo.bitrate } : {}),
+    DirectStreamUrl: `/${isAudio ? 'Audio' : 'Videos'}/${item.id}/stream.${container}?static=true&MediaSourceId=${encodeURIComponent(
       effectiveSourceId,
     )}${tokenParam}`,
     MediaStreams: mediaStreams,
-    DefaultAudioStreamIndex: 1,
+    DefaultAudioStreamIndex: isAudio ? 0 : 1,
     ...(subtitles.findIndex((s) => s.isDefault) >= 0
       ? { DefaultSubtitleStreamIndex: subtitles.findIndex((s) => s.isDefault) + 2 }
       : {}),
   };
+}
+
+function imageTag(path: string): string {
+  return path.replace(/^.*\//, '').replace(/\.[^.]+$/, '') || 'image';
 }
 
 export function formatBaseItemDto(options: {
@@ -185,44 +200,37 @@ export function formatBaseItemDto(options: {
   playback?: UserPlaybackRow;
   files?: MediaFileRow[];
   subtitlesByFileId?: Map<string, MediaSubtitleRow[]>;
-  seriesName?: string;
-  seasonName?: string;
+  // The title of the item's parent: an episode's season, a track's album, an album's artist.
+  parentName?: string;
+  // The title of the top of its tree: an episode's series, a track's album artist.
+  rootName?: string;
+  // The artwork of its parent, which a track shows as its album cover.
+  parentImagePath?: string;
+  externalIds?: ExternalId[];
   token?: string;
   unplayedItemCount?: number;
+  childCount?: number;
 }) {
-  const { item, serverId, playback, files, subtitlesByFileId, seriesName, seasonName, token } =
+  const { item, serverId, playback, files, subtitlesByFileId, parentName, rootName, token } =
     options;
+  const details = item.details;
 
-  const isFolder = item.type === 'CollectionFolder' || item.type === 'Series' || item.type === 'Season';
-  const primaryImage = item.type === 'Episode' ? (item.stillPath ?? item.posterPath) : item.posterPath;
+  const isFolder = FOLDER_TYPES.has(item.type);
+  const primaryImage =
+    item.type === 'Episode' ? (details.stillPath ?? details.posterPath) : details.posterPath;
 
   const imageTags: Record<string, string> = {};
-  if (primaryImage) {
-    imageTags['Primary'] = primaryImage.replace(/^\//, '').replace(/\.[^.]+$/, '') || 'primary';
-  }
+  if (primaryImage) imageTags['Primary'] = imageTag(primaryImage);
 
   const backdropImageTags: string[] = [];
-  if (item.backdropPath) {
-    backdropImageTags.push(
-      item.backdropPath.replace(/^\//, '').replace(/\.[^.]+$/, '') || 'backdrop',
-    );
-  }
+  if (details.backdropPath) backdropImageTags.push(imageTag(details.backdropPath));
 
-  const providerIds: Record<string, string> = {};
-  if (item.tmdbId) providerIds['Tmdb'] = String(item.tmdbId);
-  if (item.imdbId) providerIds['Imdb'] = item.imdbId;
-
-  const genres = item.genresJson ? (JSON.parse(item.genresJson) as string[]) : [];
-  const rawPeople = item.peopleJson
-    ? (JSON.parse(item.peopleJson) as Array<Record<string, unknown>>)
-    : [];
-  const people = rawPeople.map((p) => {
+  const people = (details.people ?? []).map((p) => {
     if (!p['PrimaryImageTag'] && typeof p['Id'] === 'string' && /^\d+$/.test(p['Id'])) {
       return { ...p, PrimaryImageTag: `tmdb-${p['Id']}` };
     }
     return p;
   });
-  const studios = item.studiosJson ? (JSON.parse(item.studiosJson) as unknown[]) : [];
 
   const mediaSources =
     files && files.length > 0
@@ -237,42 +245,80 @@ export function formatBaseItemDto(options: {
         )
       : undefined;
 
+  // The artist an album or a track is filed under, as clients link to it.
+  const albumArtistId = item.type === 'MusicAlbum' ? item.parentId : item.rootId;
+  const albumArtistName = item.type === 'MusicAlbum' ? parentName : rootName;
+  const albumArtists =
+    albumArtistId && albumArtistName ? [{ Name: albumArtistName, Id: albumArtistId }] : [];
+  const artistNames = details.creators?.length
+    ? details.creators
+    : albumArtistName
+      ? [albumArtistName]
+      : [];
+
   return {
     Name: item.title,
-    OriginalTitle: item.originalTitle ?? undefined,
+    OriginalTitle: details.originalTitle,
     ServerId: serverId,
     Id: item.id,
-    ParentId: item.parentId ?? undefined,
-    DateCreated: item.dateAdded,
-    Overview: item.overview ?? undefined,
+    ParentId: item.parentId ?? item.libraryId ?? undefined,
+    DateCreated: new Date(item.addedAt ?? item.createdAt).toISOString(),
+    Overview: details.overview,
     PremiereDate: item.premiereDate ?? undefined,
     ProductionYear: item.year ?? undefined,
     CommunityRating: item.communityRating ?? undefined,
     RunTimeTicks: item.runtimeTicks ?? undefined,
+    Status: item.status ?? undefined,
     Type: item.type,
-    MediaType: isFolder ? undefined : 'Video',
+    MediaType: mediaTypeOf(item.type),
     IsFolder: isFolder,
-    Genres: genres,
+    // Jellyfin's word for an item with no file, such as a missing episode.
+    LocationType: item.addedAt === null ? 'Virtual' : 'FileSystem',
+    Genres: details.genres ?? [],
     People: people,
-    Studios: studios,
-    ProviderIds: providerIds,
+    Studios: details.studios ?? [],
+    ProviderIds: formatProviderIds(options.externalIds),
     ImageTags: imageTags,
     BackdropImageTags: backdropImageTags,
-    ...(item.type === 'Season' ? { IndexNumber: item.seasonNumber ?? undefined } : {}),
-    ...(item.type === 'Episode'
+    ...(options.childCount !== undefined ? { ChildCount: options.childCount } : {}),
+    ...(item.type === 'Season'
       ? {
-          IndexNumber: item.episodeNumber ?? undefined,
-          ParentIndexNumber: item.seasonNumber ?? undefined,
-          SeriesId: item.seriesId ?? undefined,
-          SeasonId: item.seasonId ?? undefined,
-          SeriesName: seriesName,
-          SeasonName: seasonName,
+          IndexNumber: item.indexNumber ?? undefined,
+          SeriesId: item.parentId ?? undefined,
+          SeriesName: parentName,
         }
       : {}),
-    ...(item.type === 'Season' && item.seriesId
+    ...(item.type === 'Episode'
       ? {
-          SeriesId: item.seriesId,
-          SeriesName: seriesName,
+          IndexNumber: item.indexNumber ?? undefined,
+          ParentIndexNumber: item.parentIndexNumber ?? undefined,
+          SeriesId: item.rootId ?? undefined,
+          SeasonId: item.parentId ?? undefined,
+          SeriesName: rootName,
+          SeasonName: parentName,
+        }
+      : {}),
+    ...(item.type === 'MusicAlbum'
+      ? {
+          AlbumArtist: albumArtistName,
+          AlbumArtists: albumArtists,
+          Artists: artistNames,
+          ArtistItems: albumArtists,
+        }
+      : {}),
+    ...(item.type === 'Audio'
+      ? {
+          IndexNumber: item.indexNumber ?? undefined,
+          ParentIndexNumber: item.parentIndexNumber ?? undefined,
+          Album: parentName,
+          AlbumId: item.parentId ?? undefined,
+          ...(options.parentImagePath
+            ? { AlbumPrimaryImageTag: imageTag(options.parentImagePath) }
+            : {}),
+          AlbumArtist: albumArtistName,
+          AlbumArtists: albumArtists,
+          Artists: artistNames,
+          ArtistItems: albumArtists,
         }
       : {}),
     ...(mediaSources ? { MediaSources: mediaSources } : {}),

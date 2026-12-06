@@ -12,6 +12,9 @@ export interface CreateJellyfinAppOptions {
   basePath?: string;
   // Builds the dependencies for one request from the host's own context.
   resolveDeps(c: Context<JellyfinEnv>): JellyfinDeps | Promise<JellyfinDeps>;
+  // Serves live TV, whose tables (`@tftt/airfin-core/schema/live-tv`) the host's database then
+  // has to hold. Off by default: no live TV route is mounted and those tables are never read.
+  liveTv?: boolean;
   // Registers further Jellyfin routes of the host's own, after the core's routes and behind
   // the same base path, case-insensitive matching and dependencies.
   extend?(app: Hono<JellyfinEnv>): void;
@@ -44,6 +47,7 @@ export function createJellyfinApp(options: CreateJellyfinAppOptions): Hono<Jelly
   app.use('*', async (c, next) => {
     const deps = await options.resolveDeps(c);
     c.set('basePath', basePath);
+    c.set('liveTv', options.liveTv === true);
     c.set('db', deps.db);
     c.set('auth', deps.auth);
     c.set('storage', deps.storage);
@@ -56,7 +60,7 @@ export function createJellyfinApp(options: CreateJellyfinAppOptions): Hono<Jelly
   });
 
   registerPluginPageRoutes(app);
-  app.route('/', createJellyfinRoutes());
+  app.route('/', createJellyfinRoutes({ liveTv: options.liveTv === true }));
   options.extend?.(app);
 
   app.onError((err, c) => {

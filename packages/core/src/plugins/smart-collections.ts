@@ -1,6 +1,7 @@
 import { and, eq, inArray } from 'drizzle-orm';
-import { customListItems, customLists, mediaItems, type MediaItemRow } from '../schema';
-import { generateId } from '../ids';
+import { heldItem } from '../items';
+import { customLists, mediaItems, type MediaItemRow } from '../schema';
+import { reconcileListEntries } from './list-entries';
 import type { AirfinPlugin, PluginContext, PluginRunResult } from './types';
 
 export interface SmartCollectionsConfig extends Record<string, unknown> {
@@ -51,27 +52,16 @@ interface SmartRuleBucket {
   items: MediaItemRow[];
 }
 
-function parseGenres(genresJson: string | null): string[] {
-  if (!genresJson) return [];
-  try {
-    const arr = JSON.parse(genresJson);
-    return Array.isArray(arr) ? arr.filter((g): g is string => typeof g === 'string') : [];
-  } catch {
-    return [];
-  }
-}
-
 async function reconcileSmartCollections(
   ctx: PluginContext<SmartCollectionsConfig>,
 ): Promise<PluginRunResult> {
   const { db, config } = ctx;
-  const now = new Date();
-  const nowIso = now.toISOString();
+  const now = Date.now();
 
   const allTopItems = await db
     .select()
     .from(mediaItems)
-    .where(inArray(mediaItems.type, ['Movie', 'Series']));
+    .where(and(heldItem, inArray(mediaItems.type, ['Movie', 'Series'])));
 
   const buckets: SmartRuleBucket[] = [];
 
@@ -90,13 +80,10 @@ async function reconcileSmartCollections(
   }
 
   if (config.enableRecentAdded) {
-    const cutoffMs = now.getTime() - config.recentDays * 86_400_000;
+    const cutoffMs = now - config.recentDays * 86_400_000;
     const matched = allTopItems
-      .filter((item) => {
-        const ts = Date.parse(item.dateAdded);
-        return Number.isFinite(ts) && ts >= cutoffMs;
-      })
-      .sort((a, b) => b.dateAdded.localeCompare(a.dateAdded));
+      .filter((item) => item.addedAt !== null && item.addedAt >= cutoffMs)
+      .sort((a, b) => b.addedAt! - a.addedAt!);
     if (matched.length > 0) {
       buckets.push({
         id: 'smart-recent-added',
@@ -114,7 +101,7 @@ async function reconcileSmartCollections(
   for (const genre of genreNames) {
     const lower = genre.toLowerCase();
     const matched = allTopItems
-      .filter((item) => parseGenres(item.genresJson).some((g) => g.toLowerCase() === lower))
+      .filter((item) => (item.details.genres ?? []).some((g) => g.toLowerCase() === lower))
       .sort((a, b) => (b.communityRating ?? 0) - (a.communityRating ?? 0));
     if (matched.length > 0) {
       buckets.push({
@@ -126,6 +113,7 @@ async function reconcileSmartCollections(
     }
   }
 
+  // Smart lists keep a fixed id per rule, so a tombstone is revived when its rule applies again.
   const existingSmartLists = await db
     .select()
     .from(customLists)
@@ -140,8 +128,8 @@ async function reconcileSmartCollections(
 
   for (const bucket of buckets) {
     const existing = existingById.get(bucket.id);
-    const posterPath = bucket.items.find((i) => i.posterPath)?.posterPath ?? null;
-    const backdropPath = bucket.items.find((i) => i.backdropPath)?.backdropPath ?? null;
+    const posterPath = bucket.items.find((i) => i.details.posterPath)?.details.posterPath;
+    const backdropPath = bucket.items.find((i) => i.details.backdropPath)?.details.backdropPath;
 
     if (!existing) {
       await db.insert(customLists).values({
@@ -149,13 +137,11 @@ async function reconcileSmartCollections(
         kind: 'BoxSet',
         ownerUserId: null,
         name: bucket.name,
-        overview: bucket.overview,
         tmdbCollectionId: null,
-        posterPath,
-        backdropPath,
+        details: { overview: bucket.overview, posterPath, backdropPath },
         source: 'smart',
-        createdAt: nowIso,
-        updatedAt: nowIso,
+        createdAt: now,
+        updatedAt: now,
       });
       created++;
     } else {
@@ -163,32 +149,31 @@ async function reconcileSmartCollections(
         .update(customLists)
         .set({
           name: bucket.name,
-          overview: bucket.overview,
-          posterPath: existing.posterPath ?? posterPath,
-          backdropPath: existing.backdropPath ?? backdropPath,
-          updatedAt: nowIso,
+          details: {
+            overview: bucket.overview,
+            posterPath: existing.details.posterPath ?? posterPath,
+            backdropPath: existing.details.backdropPath ?? backdropPath,
+          },
+          updatedAt: now,
+          deletedAt: null,
         })
         .where(eq(customLists.id, bucket.id));
       updated++;
     }
 
-    // Reconcile items
-    await db.delete(customListItems).where(eq(customListItems.listId, bucket.id));
-    for (let i = 0; i < bucket.items.length; i++) {
-      await db.insert(customListItems).values({
-        id: generateId(),
-        listId: bucket.id,
-        itemId: bucket.items[i]!.id,
-        position: i,
-        addedAt: nowIso,
-      });
-    }
+    await reconcileListEntries(
+      db,
+      bucket.id,
+      bucket.items.map((item) => item.id),
+    );
   }
 
-  // Delete stale smart collections no longer configured or empty
   for (const list of existingSmartLists) {
-    if (!desiredIds.has(list.id)) {
-      await db.delete(customLists).where(eq(customLists.id, list.id));
+    if (!desiredIds.has(list.id) && list.deletedAt === null) {
+      await db
+        .update(customLists)
+        .set({ deletedAt: now, updatedAt: now })
+        .where(eq(customLists.id, list.id));
       deleted++;
     }
   }

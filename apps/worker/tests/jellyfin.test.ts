@@ -374,7 +374,7 @@ describe('Jellyfin API, 302 DirectPlay, and multi-user isolation', () => {
     expect(aliceNextUp.Items).toHaveLength(1);
     expect(aliceNextUp.Items[0]!.Id).toBe(ep2.Id);
 
-    // 8. File deletion + incremental sync removes orphaned movie cleanly
+    // 8. File deletion + incremental sync turns the movie virtual, so clients no longer list it
     await mockStorage.deleteFile('f-inception');
     const sync2 = (await (
       await req('/api/admin/sync', {

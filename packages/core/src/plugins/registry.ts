@@ -1,3 +1,4 @@
+import { isNull } from 'drizzle-orm';
 import type { CacheStore } from '../cache';
 import type { JellyfinDatabase } from '../db';
 import { plugins as pluginsTable, type MediaItemRow, type PluginRow } from '../schema';
@@ -25,7 +26,7 @@ export interface PluginRuntimeDeps {
 }
 
 async function loadPluginRows(db: JellyfinDatabase): Promise<Map<string, PluginRow>> {
-  const rows = await db.select().from(pluginsTable);
+  const rows = await db.select().from(pluginsTable).where(isNull(pluginsTable.deletedAt));
   return new Map(rows.map((r) => [r.pluginId, r]));
 }
 
@@ -120,6 +121,7 @@ export class PluginRegistry {
       isEnabled: nextEnabled,
       configJson: JSON.stringify(nextConfig),
       updatedAt: now,
+      deletedAt: null,
     };
     await db
       .insert(pluginsTable)

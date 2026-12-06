@@ -203,7 +203,11 @@ curl -X PATCH http://127.0.0.1:8787/api/admin/items/<itemId>/tmdb \
 | `packages/core` | `@tftt/airfin-core`：Jellyfin Server API 内核（路由、DTO、播放进度、收藏、字幕、Live TV、插件、媒体解析与入库） |
 | `apps/worker` | 独立版：wrangler 配置、管理后台、用户与登录、Google Drive 存储、Cron 扫库、D1 迁移 |
 
-宿主用 `createJellyfinApp` 挂载内核，并注入 `basePath`、drizzle 数据库、`AuthAdapter`、`StorageRegistry`、缓存与 TMDB 客户端；内核不持有用户表；宿主的用户 id 不必是 Guid，内核发给客户端时换成 Jellyfin 的 Guid 形式（本身是 Guid 的只做规范化，其余取 SHA-256 的前 16 字节），客户端发回的 Guid 在交给 `AuthAdapter` 和读写数据表之前换回宿主 id，所以表里存的始终是宿主自己的 id。所有表名以 `jf_` 开头，由 `@tftt/airfin-core/schema` 导出，供宿主纳入自己的 drizzle-kit 迁移。宿主已知 TMDB ID 时用 `MediaCatalog.ingestMovie` / `ingestEpisode` 直接入库，不经过刮削。`apps/worker` 就是这样一个宿主，可作为接入示例。
+宿主用 `createJellyfinApp` 挂载内核，并注入 `basePath`、drizzle 数据库、`AuthAdapter`、`StorageRegistry`、缓存与 TMDB 客户端；内核不持有用户表；宿主的用户 id 不必是 Guid，内核发给客户端时换成 Jellyfin 的 Guid 形式（本身是 Guid 的只做规范化，其余取 SHA-256 的前 16 字节），客户端发回的 Guid 在交给 `AuthAdapter` 和读写数据表之前换回宿主 id，所以表里存的始终是宿主自己的 id。所有表名以 `jf_` 开头，由 `@tftt/airfin-core/schema` 导出，供宿主纳入自己的 drizzle-kit 迁移；直播电视的三张表单独由 `@tftt/airfin-core/schema/live-tv` 导出，宿主给 `createJellyfinApp` 传 `liveTv: true` 才需要它们。
+
+`jf_media_items` 是全部条目的目录：电影、剧集、季、集、艺人、专辑、音轨、人物、书和有声书都是其中一行，行为见 [`spec/catalog.md`](spec/catalog.md)。宿主通过 `MediaCatalog` 写入：`findOrCreateItem` 按条目在外部来源的 id 找到或建立条目，`refreshItem` 刷新卡片，`addFile` / `removeFile` 挂上或移除存储对象，`removeItem` 移除条目及其下的一切。没有文件的条目是虚拟条目，留在目录里，Jellyfin 客户端的列表不返回它。
+
+`apps/worker` 就是这样一个宿主，可作为接入示例。
 
 推送 `core-v<版本号>` tag 时，GitHub Actions 用 npm 的 trusted publishing（OIDC，无需令牌）把内核发布到 npm：[`@tftt/airfin-core`](https://www.npmjs.com/package/@tftt/airfin-core)。
 

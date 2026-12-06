@@ -1,4 +1,4 @@
-import { desc } from 'drizzle-orm';
+import { desc, isNull } from 'drizzle-orm';
 import { playbackHistory } from '../schema';
 import { generateId } from '../ids';
 import type { AirfinPlugin, PlaybackPluginEvent, PluginRunResult } from './types';
@@ -48,10 +48,11 @@ export const playbackReportingPlugin: AirfinPlugin<PlaybackReportingConfig> = {
     const rows = await ctx.db
       .select()
       .from(playbackHistory)
+      .where(isNull(playbackHistory.deletedAt))
       .orderBy(desc(playbackHistory.stoppedAt));
     const totalPlays = rows.length;
     const totalMinutes = Math.round(rows.reduce((sum, r) => sum + r.playedSeconds, 0) / 60);
-    const completedPlays = rows.filter((r) => r.completed).length;
+    const completedPlays = rows.filter((r) => r.isCompleted).length;
     return {
       pluginId: playbackReportingPlugin.id,
       ran: true,
@@ -64,6 +65,7 @@ export const playbackReportingPlugin: AirfinPlugin<PlaybackReportingConfig> = {
       const playedSeconds = Math.max(0, Math.round(event.positionTicks / 10_000_000));
       if (playedSeconds < ctx.config.minDurationSeconds && !event.completed) return;
 
+      const now = Date.now();
       await ctx.db.insert(playbackHistory).values({
         id: generateId(),
         userId: event.user.id,
@@ -73,8 +75,10 @@ export const playbackReportingPlugin: AirfinPlugin<PlaybackReportingConfig> = {
         client: event.client ?? null,
         deviceName: event.deviceName ?? null,
         playedSeconds,
-        completed: Boolean(event.completed),
-        stoppedAt: new Date().toISOString(),
+        isCompleted: Boolean(event.completed),
+        stoppedAt: now,
+        createdAt: now,
+        updatedAt: now,
       });
     },
   },

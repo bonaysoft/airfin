@@ -1,4 +1,4 @@
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq, isNull } from 'drizzle-orm';
 import type { Context, Hono } from 'hono';
 import { requireJellyfinAuth } from '../auth';
 import { resolveTargetUserId, toJellyfinUserId } from '../user-ids';
@@ -12,7 +12,7 @@ import {
   liveTvSources,
   type LiveTvChannelRow,
   type LiveTvProgramRow,
-} from '../schema';
+} from '../livetv/schema';
 import { decodeGenreId, loadExtraFavorites } from './extras';
 
 export const VIRTUAL_LIVETV_VIEW_ID = 'virtual-livetv';
@@ -76,8 +76,8 @@ export function formatLiveTvProgramDto(
     IsSeries: flags.isSeries,
     MediaType: 'Video',
     Overview: prog.overview ?? undefined,
-    StartDate: prog.startDate,
-    EndDate: prog.endDate,
+    StartDate: new Date(prog.startAt).toISOString(),
+    EndDate: new Date(prog.endAt).toISOString(),
     Genres: prog.category ? [prog.category] : [],
     ImageTags: prog.iconUrl ? { Primary: 'epg' } : {},
     BackdropImageTags: [],
@@ -163,12 +163,12 @@ export async function findCurrentProgramsMap(
   const map = new Map<string, LiveTvProgramRow>();
   if (channels.length === 0) return map;
 
-  const nowIso = new Date().toISOString();
-  const allPrograms = await db.select().from(liveTvPrograms);
+  const now = Date.now();
+  const allPrograms = await db.select().from(liveTvPrograms).where(isNull(liveTvPrograms.deletedAt));
 
   const byTvgLower = new Map<string, LiveTvProgramRow>();
   for (const p of allPrograms) {
-    if (p.startDate <= nowIso && p.endDate >= nowIso) {
+    if (p.startAt <= now && p.endAt >= now) {
       byTvgLower.set(p.channelTvgId.toLowerCase(), p);
     }
   }
@@ -183,6 +183,14 @@ export async function findCurrentProgramsMap(
     }
   }
   return map;
+}
+
+async function softDeleteSource(db: JellyfinDatabase, sourceId: string): Promise<void> {
+  const deletedAt = Date.now();
+  const tombstone = { deletedAt, updatedAt: deletedAt };
+  await db.update(liveTvSources).set(tombstone).where(eq(liveTvSources.id, sourceId));
+  await db.update(liveTvChannels).set(tombstone).where(eq(liveTvChannels.sourceId, sourceId));
+  await db.update(liveTvPrograms).set(tombstone).where(eq(liveTvPrograms.sourceId, sourceId));
 }
 
 export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
@@ -222,7 +230,7 @@ export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
     if (!url) return c.json({ error: 'M3U Url is required' }, 400);
 
     const db = c.get('db');
-    const now = new Date().toISOString();
+    const now = Date.now();
     const id = body.Id?.trim() || generateId();
     const name = body.FriendlyName?.trim() || 'M3U Tuner';
 
@@ -234,11 +242,12 @@ export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
 
     const row = {
       id,
-      kind: 'm3u',
+      kind: 'm3u' as const,
       name,
       url,
       userAgent: body.UserAgent?.trim() || null,
-      enabled: true,
+      isEnabled: true,
+      deletedAt: null,
       lastSyncedAt: existing?.lastSyncedAt ?? null,
       lastError: null,
       createdAt: existing?.createdAt ?? now,
@@ -268,7 +277,7 @@ export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
     if (!requireAdmin(c)) return c.json({ error: 'Forbidden' }, 403);
     const id = c.req.query('id') || c.req.query('Id');
     if (!id) return c.json({ error: 'Tuner id is required' }, 400);
-    await c.get('db').delete(liveTvSources).where(eq(liveTvSources.id, id));
+    await softDeleteSource(c.get('db'), id);
     return c.body(null, 204);
   });
 
@@ -293,7 +302,7 @@ export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
     if (!url) return c.json({ error: 'XMLTV Path/Url is required' }, 400);
 
     const db = c.get('db');
-    const now = new Date().toISOString();
+    const now = Date.now();
     const id = body.Id?.trim() || generateId();
 
     const [existing] = await db
@@ -304,11 +313,12 @@ export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
 
     const row = {
       id,
-      kind: 'xmltv',
+      kind: 'xmltv' as const,
       name: 'XMLTV',
       url,
       userAgent: body.UserAgent?.trim() || null,
-      enabled: true,
+      isEnabled: true,
+      deletedAt: null,
       lastSyncedAt: existing?.lastSyncedAt ?? null,
       lastError: null,
       createdAt: existing?.createdAt ?? now,
@@ -335,7 +345,7 @@ export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
     if (!requireAdmin(c)) return c.json({ error: 'Forbidden' }, 403);
     const id = c.req.query('id') || c.req.query('Id');
     if (!id) return c.json({ error: 'Listing provider id is required' }, 400);
-    await c.get('db').delete(liveTvSources).where(eq(liveTvSources.id, id));
+    await softDeleteSource(c.get('db'), id);
     return c.body(null, 204);
   });
 
@@ -347,7 +357,7 @@ export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
     const db = c.get('db');
     const [allUsers, chs] = await Promise.all([
       c.get('auth').listUsers(),
-      db.select({ id: liveTvChannels.id }).from(liveTvChannels).limit(1),
+      db.select({ id: liveTvChannels.id }).from(liveTvChannels).where(isNull(liveTvChannels.deletedAt)).limit(1),
     ]);
     return c.json({
       Services: [],
@@ -359,8 +369,9 @@ export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
   app.get('/livetv/guideinfo', requireJellyfinAuth, async (c) => {
     const db = c.get('db');
     const progs = await db
-      .select({ startDate: liveTvPrograms.startDate, endDate: liveTvPrograms.endDate })
-      .from(liveTvPrograms);
+      .select({ startAt: liveTvPrograms.startAt, endAt: liveTvPrograms.endAt })
+      .from(liveTvPrograms)
+      .where(isNull(liveTvPrograms.deletedAt));
 
     const now = Date.now();
     if (progs.length === 0) {
@@ -370,13 +381,16 @@ export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
       });
     }
 
-    let minStart = progs[0]!.startDate;
-    let maxEnd = progs[0]!.endDate;
+    let minStart = progs[0]!.startAt;
+    let maxEnd = progs[0]!.endAt;
     for (const p of progs) {
-      if (p.startDate < minStart) minStart = p.startDate;
-      if (p.endDate > maxEnd) maxEnd = p.endDate;
+      if (p.startAt < minStart) minStart = p.startAt;
+      if (p.endAt > maxEnd) maxEnd = p.endAt;
     }
-    return c.json({ StartDate: minStart, EndDate: maxEnd });
+    return c.json({
+      StartDate: new Date(minStart).toISOString(),
+      EndDate: new Date(maxEnd).toISOString(),
+    });
   });
 
   app.get('/livetv/channels', requireJellyfinAuth, async (c) => {
@@ -413,6 +427,7 @@ export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
     let channels = await db
       .select()
       .from(liveTvChannels)
+      .where(isNull(liveTvChannels.deletedAt))
       .orderBy(asc(liveTvChannels.sortOrder), asc(liveTvChannels.name));
 
     const extraFavs = await loadExtraFavorites(db, targetId);
@@ -458,7 +473,7 @@ export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
     const [channel] = await db
       .select()
       .from(liveTvChannels)
-      .where(eq(liveTvChannels.id, channelId))
+      .where(and(eq(liveTvChannels.id, channelId), isNull(liveTvChannels.deletedAt)))
       .limit(1);
     if (!channel) return c.json({ error: 'Channel not found' }, 404);
 
@@ -497,9 +512,11 @@ export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
         .filter(Boolean),
       ...(Array.isArray(body.ChannelIds) ? body.ChannelIds : []),
     ];
-    const minEndDate = c.req.query('MinEndDate') || c.req.query('minEndDate') || body.MinEndDate;
-    const maxStartDate =
+    const minEndRaw = c.req.query('MinEndDate') || c.req.query('minEndDate') || body.MinEndDate;
+    const maxStartRaw =
       c.req.query('MaxStartDate') || c.req.query('maxStartDate') || body.MaxStartDate;
+    const minEndAt = minEndRaw ? Date.parse(minEndRaw) : null;
+    const maxStartAt = maxStartRaw ? Date.parse(maxStartRaw) : null;
     const isAiring =
       (c.req.query('IsAiring') || c.req.query('isAiring') || '').toLowerCase() === 'true' ||
       body.IsAiring === true;
@@ -526,8 +543,12 @@ export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
     );
 
     const [channels, allPrograms] = await Promise.all([
-      db.select().from(liveTvChannels),
-      db.select().from(liveTvPrograms).orderBy(asc(liveTvPrograms.startDate)),
+      db.select().from(liveTvChannels).where(isNull(liveTvChannels.deletedAt)),
+      db
+        .select()
+        .from(liveTvPrograms)
+        .where(isNull(liveTvPrograms.deletedAt))
+        .orderBy(asc(liveTvPrograms.startAt)),
     ]);
 
     const channelFilterSet = channelIdsParam.length > 0 ? new Set(channelIdsParam) : null;
@@ -539,16 +560,16 @@ export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
       }
     }
 
-    const nowIso = new Date().toISOString();
+    const now = Date.now();
     const matched: Array<{ prog: LiveTvProgramRow; ch: LiveTvChannelRow }> = [];
     for (const prog of allPrograms) {
       const ch = tvgToChannel.get(prog.channelTvgId.toLowerCase());
       if (!ch) continue;
-      if (minEndDate && prog.endDate < minEndDate) continue;
-      if (maxStartDate && prog.startDate > maxStartDate) continue;
-      if (isAiring && !(prog.startDate <= nowIso && prog.endDate >= nowIso)) continue;
-      if (hasAiredRaw === 'false' && prog.endDate < nowIso) continue;
-      if (hasAiredRaw === 'true' && prog.endDate >= nowIso) continue;
+      if (minEndAt !== null && prog.endAt < minEndAt) continue;
+      if (maxStartAt !== null && prog.startAt > maxStartAt) continue;
+      if (isAiring && !(prog.startAt <= now && prog.endAt >= now)) continue;
+      if (hasAiredRaw === 'false' && prog.endAt < now) continue;
+      if (hasAiredRaw === 'true' && prog.endAt >= now) continue;
 
       const flags = classifyProgramCategory(prog.category);
       if (isMovieFilter !== null && flags.isMovie !== isMovieFilter) continue;
@@ -579,10 +600,10 @@ export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
     const [prog] = await db
       .select()
       .from(liveTvPrograms)
-      .where(eq(liveTvPrograms.id, programId))
+      .where(and(eq(liveTvPrograms.id, programId), isNull(liveTvPrograms.deletedAt)))
       .limit(1);
     if (!prog) return c.json({ error: 'Program not found' }, 404);
-    const channels = await db.select().from(liveTvChannels);
+    const channels = await db.select().from(liveTvChannels).where(isNull(liveTvChannels.deletedAt));
     const ch = channels.find(
       (x) =>
         (x.tvgId && x.tvgId.toLowerCase() === prog.channelTvgId.toLowerCase()) ||
@@ -612,7 +633,7 @@ export function registerLiveTvRoutes(app: Hono<JellyfinEnv>): void {
       .get('db')
       .select()
       .from(liveTvChannels)
-      .where(eq(liveTvChannels.id, itemId))
+      .where(and(eq(liveTvChannels.id, itemId), isNull(liveTvChannels.deletedAt)))
       .limit(1);
     if (!channel) return c.json({ error: 'Channel not found' }, 404);
     return new Response(null, {

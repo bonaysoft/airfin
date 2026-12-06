@@ -609,6 +609,8 @@ export function renderAirfinUi(initialMode: 'setup' | 'admin'): string {
               <select id="lib-type">
                 <option value="movies">电影 (Movies)</option>
                 <option value="tvshows">剧集 (TV Shows)</option>
+                <option value="music">音乐 (Music)</option>
+                <option value="books">图书 (Books)</option>
               </select>
             </div>
           </div>

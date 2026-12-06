@@ -1,3 +1,4 @@
+import { EXTERNAL_ID_PROVIDERS, getExternalId } from '../items';
 import type { MediaItemRow } from '../schema';
 import type { AirfinPlugin, PluginContext } from './types';
 
@@ -103,7 +104,9 @@ export const fanartTvPlugin: AirfinPlugin<FanartTvConfig> = {
   hooks: {
     async resolveImageUrl(ctx, item: MediaItemRow, imageType: string): Promise<string | null> {
       if (!ctx.config.apiKey || item.type !== 'Movie') return null;
-      const lookupId = item.tmdbId ? String(item.tmdbId) : item.imdbId;
+      const lookupId =
+        (await getExternalId(ctx.db, item.id, EXTERNAL_ID_PROVIDERS.tmdbMovie)) ??
+        (await getExternalId(ctx.db, item.id, EXTERNAL_ID_PROVIDERS.imdb));
       if (!lookupId) return null;
 
       const lowerType = imageType.toLowerCase();

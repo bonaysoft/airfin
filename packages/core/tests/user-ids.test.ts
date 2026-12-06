@@ -33,17 +33,16 @@ const ALICE: HostAccount = { user: HOST_USER, password: HOST_PASSWORD, token: HO
 async function hostWithMovie(accounts?: HostAccount[]) {
   const host = await createHost({ basePath: '/jellyfin', accounts });
   await host.addLibrary('lib-movies', 'movies');
-  const movie = await host.catalog.ingestMovie({
-    libraryId: 'lib-movies',
-    tmdbId: 27205,
-    metadata: { title: 'Inception', year: 2010 },
-    file: {
-      storageId: 'host-drive',
-      remoteId: 'file-inception',
-      path: 'Movies/Inception (2010)/Inception (2010).mkv',
-      name: 'Inception (2010).mkv',
-      size: 4_000_000_000,
-    },
+  const movie = await host.catalog.findOrCreateItem(
+    { type: 'Movie', provider: 'tmdb-movie', externalId: '27205' },
+    { libraryId: 'lib-movies', card: { title: 'Inception', year: 2010 } },
+  );
+  await host.catalog.addFile(movie.id, {
+    storageId: 'host-drive',
+    remoteId: 'file-inception',
+    path: 'Movies/Inception (2010)/Inception (2010).mkv',
+    name: 'Inception (2010).mkv',
+    size: 4_000_000_000,
   });
   return { host, movie };
 }
