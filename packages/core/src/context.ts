@@ -56,6 +56,8 @@ export interface JellyfinDeps {
 
 export interface JellyfinVariables extends JellyfinDeps {
   basePath: string;
+  // Whether the host turned live TV on.
+  liveTv: boolean;
   plugins: PluginRegistry;
   currentUser?: JellyfinUser;
   authToken?: string;

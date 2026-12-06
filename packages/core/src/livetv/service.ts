@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import type { JellyfinDatabase } from '../db';
 import { generateId } from '../ids';
 import {
@@ -6,7 +6,7 @@ import {
   liveTvPrograms,
   liveTvSources,
   type LiveTvSourceRow,
-} from '../schema';
+} from './schema';
 import { parseM3u } from './m3u';
 import { parseXmltv, readPossiblyGzippedText } from './xmltv';
 
@@ -25,7 +25,7 @@ export async function syncLiveTvSource(
   source: LiveTvSourceRow,
   fetchFn: typeof fetch = (input, init) => globalThis.fetch(input, init),
 ): Promise<LiveTvSyncResult> {
-  const now = new Date().toISOString();
+  const now = Date.now();
   const headers: Record<string, string> = {};
   if (source.userAgent) headers['User-Agent'] = source.userAgent;
 
@@ -80,7 +80,8 @@ export async function syncLiveTvSource(
       const xml = await readPossiblyGzippedText(res, source.url);
       const allChannels = await db
         .select({ tvgId: liveTvChannels.tvgId, name: liveTvChannels.name })
-        .from(liveTvChannels);
+        .from(liveTvChannels)
+        .where(isNull(liveTvChannels.deletedAt));
       const allowedIds = new Set<string>();
       for (const ch of allChannels) {
         if (ch.tvgId) {
@@ -91,11 +92,10 @@ export async function syncLiveTvSource(
         if (ch.name) allowedIds.add(ch.name);
       }
 
-      const nowMs = Date.now();
       const programs = parseXmltv(xml, {
         allowedTvgIds: allowedIds.size > 0 ? allowedIds : undefined,
-        windowStartMs: nowMs - 6 * 3_600_000,
-        windowEndMs: nowMs + 48 * 3_600_000,
+        windowStartMs: now - 6 * 3_600_000,
+        windowEndMs: now + 48 * 3_600_000,
       }).slice(0, MAX_PROGRAMS_PER_SOURCE);
 
       await db.delete(liveTvPrograms).where(eq(liveTvPrograms.sourceId, source.id));
@@ -107,10 +107,12 @@ export async function syncLiveTvSource(
           channelTvgId: prog.channelTvgId,
           title: prog.title,
           overview: prog.overview ?? null,
-          startDate: prog.startDate,
-          endDate: prog.endDate,
+          startAt: prog.startAt,
+          endAt: prog.endAt,
           category: prog.category ?? null,
           iconUrl: prog.iconUrl ?? null,
+          createdAt: now,
+          updatedAt: now,
         });
       }
 
@@ -142,7 +144,7 @@ export async function syncAllLiveTv(
   db: JellyfinDatabase,
   fetchFn?: typeof fetch,
 ): Promise<LiveTvSyncResult[]> {
-  const sources = await db.select().from(liveTvSources).where(eq(liveTvSources.enabled, true));
+  const sources = await db.select().from(liveTvSources).where(and(eq(liveTvSources.isEnabled, true), isNull(liveTvSources.deletedAt)));
   const m3uSources = sources.filter((s) => s.kind === 'm3u');
   const xmltvSources = sources.filter((s) => s.kind === 'xmltv');
 

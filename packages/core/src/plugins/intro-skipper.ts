@@ -1,5 +1,5 @@
-import { eq } from 'drizzle-orm';
-import { mediaItems, type MediaItemRow } from '../schema';
+import { EXTERNAL_ID_PROVIDERS, loadExternalIds } from '../items';
+import type { MediaItemRow } from '../schema';
 import type { AirfinPlugin, MediaSegmentDto } from './types';
 
 export interface IntroSkipperConfig extends Record<string, unknown> {
@@ -72,24 +72,24 @@ export const introSkipperPlugin: AirfinPlugin<IntroSkipperConfig> = {
   normalizeConfig,
   hooks: {
     async getMediaSegments(ctx, item: MediaItemRow): Promise<MediaSegmentDto[]> {
-      if (item.type !== 'Episode' || !item.seriesId || item.seasonNumber == null || item.episodeNumber == null) {
+      if (
+        item.type !== 'Episode' ||
+        !item.rootId ||
+        item.parentIndexNumber == null ||
+        item.indexNumber == null
+      ) {
         return [];
       }
 
-      const [series] = await ctx.db
-        .select()
-        .from(mediaItems)
-        .where(eq(mediaItems.id, item.seriesId))
-        .limit(1);
-
-      const imdbId = series?.imdbId || item.imdbId;
-      const tmdbId = series?.tmdbId;
+      const externalIds = (await loadExternalIds(ctx.db, [item.rootId])).get(item.rootId) ?? [];
+      const imdbId = externalIds.find((id) => id.provider === EXTERNAL_ID_PROVIDERS.imdb)?.externalId;
+      const tmdbId = externalIds.find((id) => id.provider === EXTERNAL_ID_PROVIDERS.tmdbTv)?.externalId;
       if (!imdbId && !tmdbId) return [];
 
       const queryKey = imdbId
         ? `imdb_id=${encodeURIComponent(imdbId)}`
         : `tmdb_id=${encodeURIComponent(String(tmdbId))}`;
-      const cacheKey = `introdb:v1:${queryKey}:s${item.seasonNumber}e${item.episodeNumber}`;
+      const cacheKey = `introdb:v1:${queryKey}:s${item.parentIndexNumber}e${item.indexNumber}`;
 
       let data: IntroDbResponse | null = null;
       const cached = await ctx.cache.get(cacheKey);
@@ -102,7 +102,7 @@ export const introSkipperPlugin: AirfinPlugin<IntroSkipperConfig> = {
       }
 
       if (!data) {
-        const url = `${ctx.config.apiBaseUrl}/segments?${queryKey}&season=${item.seasonNumber}&episode=${item.episodeNumber}`;
+        const url = `${ctx.config.apiBaseUrl}/segments?${queryKey}&season=${item.parentIndexNumber}&episode=${item.indexNumber}`;
         const res = await ctx.fetchFn(url, { headers: { Accept: 'application/json' } });
         if (!res.ok) return [];
         data = (await res.json()) as IntroDbResponse;

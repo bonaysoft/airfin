@@ -65,6 +65,6 @@ describe('a library that spans several storages', () => {
     const [file] = await host.db.select().from(schema.mediaFiles);
     expect(file).toMatchObject({ storageId: 'other-drive', remoteId: 'obj-1' });
     const [subtitle] = await host.db.select().from(schema.mediaSubtitles);
-    expect(subtitle).toMatchObject({ storageId: 'other-drive', remoteId: 'obj-2', mediaFileId: file!.id });
+    expect(subtitle).toMatchObject({ storageId: 'other-drive', remoteId: 'obj-2', fileId: file!.id });
   });
 });

@@ -5,7 +5,7 @@ import {
   type PluginRegistry,
   type TmdbClient,
 } from '@tftt/airfin-core';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, isNull } from 'drizzle-orm';
 import {
   libraries,
   mediaFiles,
@@ -19,6 +19,10 @@ import type { AirfinEvent, MediaDeleteEvent, MediaUpsertEvent, SyncResult } from
 
 function normalizePath(p: string): string {
   return p.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+}
+
+function rootFolderOf(library: LibraryRow): string {
+  return library.rootFolderId || 'root';
 }
 
 // Scans the configured storages for changes and writes them into the Jellyfin catalog.
@@ -66,9 +70,17 @@ export class SyncEngine {
     updated: number;
     deleted: number;
   }> {
-    const libs = event.libraryId
-      ? await this.db.select().from(libraries).where(eq(libraries.id, event.libraryId))
-      : await this.db.select().from(libraries).where(eq(libraries.storageId, event.storageId));
+    const libs = await this.db
+      .select()
+      .from(libraries)
+      .where(
+        and(
+          event.libraryId
+            ? eq(libraries.id, event.libraryId)
+            : eq(libraries.storageId, event.storageId),
+          isNull(libraries.deletedAt),
+        ),
+      );
 
     if (libs.length === 0) {
       return { handled: 'media.upsert', added: 0, updated: 0, deleted: 0 };
@@ -84,7 +96,7 @@ export class SyncEngine {
       const relPath = matched?.relativePath ?? normalizePath(event.path);
 
       if (provider && !event.remoteId) {
-        resolvedFile = await provider.resolveByPath(relPath, targetLibrary!.rootFolderId);
+        resolvedFile = await provider.resolveByPath(relPath, rootFolderOf(targetLibrary!));
       }
       if (!resolvedFile) {
         resolvedFile = {
@@ -100,7 +112,11 @@ export class SyncEngine {
         .select()
         .from(mediaFiles)
         .where(
-          and(eq(mediaFiles.storageId, event.storageId), eq(mediaFiles.remoteId, event.remoteId)),
+          and(
+            eq(mediaFiles.storageId, event.storageId),
+            eq(mediaFiles.remoteId, event.remoteId),
+            isNull(mediaFiles.deletedAt),
+          ),
         )
         .limit(1);
       if (existing[0]) {
@@ -140,7 +156,7 @@ export class SyncEngine {
     updated: number;
     deleted: number;
   }> {
-    const deleted = await this.catalog.deleteFileByIdentity(event.storageId, {
+    const deleted = await this.catalog.removeFile(event.storageId, {
       remoteId: event.remoteId,
       path: event.path ? normalizePath(event.path) : undefined,
     });
@@ -166,23 +182,27 @@ export class SyncEngine {
       const [lib] = await this.db
         .select()
         .from(libraries)
-        .where(eq(libraries.id, options.libraryId))
+        .where(and(eq(libraries.id, options.libraryId), isNull(libraries.deletedAt)))
         .limit(1);
-      if (!lib) return [];
+      if (!lib?.storageId) return [];
       targetStorageIds = [lib.storageId];
     } else if (options?.storageId) {
       targetStorageIds = [options.storageId];
     }
 
-    const allLibs = targetStorageIds
-      ? await this.db
-          .select()
-          .from(libraries)
-          .where(eq(libraries.storageId, targetStorageIds[0]!))
-      : await this.db.select().from(libraries);
+    const allLibs = await this.db
+      .select()
+      .from(libraries)
+      .where(
+        and(
+          targetStorageIds ? eq(libraries.storageId, targetStorageIds[0]!) : undefined,
+          isNull(libraries.deletedAt),
+        ),
+      );
 
     const byStorage = new Map<string, LibraryRow[]>();
     for (const lib of allLibs) {
+      if (!lib.storageId) continue;
       const list = byStorage.get(lib.storageId) ?? [];
       list.push(lib);
       byStorage.set(lib.storageId, list);
@@ -255,7 +275,7 @@ export class SyncEngine {
     });
 
     try {
-      const rootFolderIds = Array.from(new Set(libs.map((l) => l.rootFolderId)));
+      const rootFolderIds = Array.from(new Set(libs.map(rootFolderOf)));
       let hasMore = true;
       let pages = 0;
 
@@ -263,24 +283,24 @@ export class SyncEngine {
         const batch = await provider.listChanges(cursor, rootFolderIds);
         pages++;
 
-        // Process videos before subtitles so subtitles can immediately link to new videos
+        // Process media before subtitles so subtitles can immediately link to new videos
         const deletes = batch.changes.filter((c) => c.type === 'delete');
         const upserts = batch.changes.filter((c) => c.type === 'upsert' && c.file);
-        const videoUpserts = upserts.filter((c) => classifyFile(c.file!.path) === 'video');
+        const mediaUpserts = upserts.filter((c) => classifyFile(c.file!.path) !== 'subtitle');
         const subUpserts = upserts.filter((c) => classifyFile(c.file!.path) === 'subtitle');
 
         for (const ch of deletes) {
-          const count = await this.catalog.deleteFileByIdentity(storageId, { remoteId: ch.remoteId });
+          const count = await this.catalog.removeFile(storageId, { remoteId: ch.remoteId });
           result.deleted += count;
         }
 
-        for (const ch of [...videoUpserts, ...subUpserts]) {
+        for (const ch of [...mediaUpserts, ...subUpserts]) {
           const file = ch.file!;
           let targetLib: LibraryRow | undefined;
           let adjustedFile = file;
 
           if (file.rootFolderId) {
-            targetLib = libs.find((l) => l.rootFolderId === file.rootFolderId);
+            targetLib = libs.find((l) => rootFolderOf(l) === file.rootFolderId);
           }
           if (!targetLib && libs.length === 1) {
             targetLib = libs[0];
@@ -338,14 +358,14 @@ export class SyncEngine {
   ): { library: LibraryRow; relativePath: string } | null {
     const norm = normalizePath(rawPath);
     // Prefer libraries with specific rootFolderId prefix first
-    const specific = libs.filter((l) => l.rootFolderId && l.rootFolderId !== 'root' && l.rootFolderId !== '/');
+    const specific = libs.filter((l) => rootFolderOf(l) !== 'root' && rootFolderOf(l) !== '/');
     for (const lib of specific) {
-      const root = normalizePath(lib.rootFolderId);
+      const root = normalizePath(rootFolderOf(lib));
       if (norm.startsWith(`${root}/`)) {
         return { library: lib, relativePath: norm.slice(root.length + 1) };
       }
     }
-    const rootLib = libs.find((l) => !l.rootFolderId || l.rootFolderId === 'root' || l.rootFolderId === '/');
+    const rootLib = libs.find((l) => rootFolderOf(l) === 'root' || rootFolderOf(l) === '/');
     if (rootLib) {
       return { library: rootLib, relativePath: norm };
     }

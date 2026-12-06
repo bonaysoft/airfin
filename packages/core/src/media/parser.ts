@@ -13,7 +13,30 @@ const VIDEO_EXTENSIONS = new Set([
 
 const SUBTITLE_EXTENSIONS = new Set(['srt', 'ass', 'ssa', 'vtt', 'sub']);
 
-export type FileKind = 'video' | 'subtitle' | 'other';
+const AUDIO_EXTENSIONS = new Set([
+  'mp3',
+  'flac',
+  'm4a',
+  'aac',
+  'ogg',
+  'opus',
+  'wav',
+  'wma',
+  'ape',
+  'aiff',
+]);
+
+export type FileKind = 'video' | 'audio' | 'subtitle' | 'other';
+
+export interface ParsedTrack {
+  artist: string;
+  album: string;
+  year?: number;
+  title: string;
+  trackNumber?: number;
+  discNumber?: number;
+  container: string;
+}
 
 export interface ParsedMovie {
   mediaType: 'movie';
@@ -120,7 +143,41 @@ export function classifyFile(filePath: string): FileKind {
     return 'video';
   }
   if (SUBTITLE_EXTENSIONS.has(ext)) return 'subtitle';
+  if (AUDIO_EXTENSIONS.has(ext)) return 'audio';
   return 'other';
+}
+
+// Reads a track from `Artist/Album (Year)/01 - Title.flac`, with an optional `CD 2` or
+// `Disc 2` folder under the album and an optional `2-01` disc prefix on the file. Null when
+// the path has no artist and album folders to read.
+export function parseAudioPath(filePath: string): ParsedTrack | null {
+  const parts = filePath.replace(/\\/g, '/').split('/').filter(Boolean);
+  const fileName = parts.pop();
+  if (!fileName) return null;
+
+  let discNumber: number | undefined;
+  const discFolder = parts[parts.length - 1]?.match(/^(?:cd|disc|disk)\s*(\d+)$/i);
+  if (discFolder) {
+    discNumber = Number(discFolder[1]);
+    parts.pop();
+  }
+  const albumFolder = parts.pop();
+  const artist = parts.pop();
+  if (!albumFolder || !artist) return null;
+
+  const albumYear = albumFolder.match(/^(.*?)\s*[([](\d{4})[)\]]\s*$/);
+  const numbered = getStem(fileName).match(/^(?:(\d)-)?(\d{1,3})(?:\s*[-._]\s*|\s+)(.+)$/);
+  if (numbered?.[1]) discNumber = Number(numbered[1]);
+
+  return {
+    artist: artist.trim(),
+    album: (albumYear?.[1] || albumFolder).trim(),
+    year: albumYear ? Number(albumYear[2]) : undefined,
+    title: (numbered?.[3] ?? getStem(fileName)).trim(),
+    trackNumber: numbered ? Number(numbered[2]) : undefined,
+    discNumber,
+    container: getExtension(fileName),
+  };
 }
 
 export function extractTmdbId(text: string): number | undefined {

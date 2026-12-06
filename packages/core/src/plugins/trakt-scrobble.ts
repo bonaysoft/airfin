@@ -1,5 +1,4 @@
-import { eq } from 'drizzle-orm';
-import { mediaItems } from '../schema';
+import { EXTERNAL_ID_PROVIDERS, loadExternalIds, type ExternalId } from '../items';
 import type { AirfinPlugin, PlaybackPluginEvent, PluginContext } from './types';
 
 export interface TraktScrobbleConfig extends Record<string, unknown> {
@@ -27,46 +26,36 @@ function normalizeConfig(raw: unknown): TraktScrobbleConfig {
   };
 }
 
+function traktIds(externalIds: ExternalId[], tmdbProvider: string): Record<string, number | string> {
+  const tmdb = externalIds.find((id) => id.provider === tmdbProvider)?.externalId;
+  const imdb = externalIds.find((id) => id.provider === EXTERNAL_ID_PROVIDERS.imdb)?.externalId;
+  return {
+    ...(tmdb ? { tmdb: Number(tmdb) } : {}),
+    ...(imdb ? { imdb } : {}),
+  };
+}
+
 async function buildTraktMediaPayload(
   ctx: PluginContext<TraktScrobbleConfig>,
   event: PlaybackPluginEvent,
 ): Promise<Record<string, unknown> | null> {
-  const { item, db } = event.item ? { item: event.item, db: ctx.db } : { item: null, db: ctx.db };
+  const item = event.item;
   if (!item) return null;
 
-  if (item.type === 'Movie' && (item.tmdbId || item.imdbId)) {
-    return {
-      movie: {
-        ids: {
-          ...(item.tmdbId ? { tmdb: item.tmdbId } : {}),
-          ...(item.imdbId ? { imdb: item.imdbId } : {}),
-        },
-      },
-    };
+  if (item.type === 'Movie') {
+    const ids = traktIds((await loadExternalIds(ctx.db, [item.id])).get(item.id) ?? [], EXTERNAL_ID_PROVIDERS.tmdbMovie);
+    return Object.keys(ids).length > 0 ? { movie: { ids } } : null;
   }
 
-  if (item.type === 'Episode' && item.seriesId && item.seasonNumber != null && item.episodeNumber != null) {
-    const [series] = await db
-      .select()
-      .from(mediaItems)
-      .where(eq(mediaItems.id, item.seriesId))
-      .limit(1);
-    if (series?.tmdbId || series?.imdbId) {
+  if (item.type === 'Episode' && item.rootId && item.parentIndexNumber != null && item.indexNumber != null) {
+    const ids = traktIds((await loadExternalIds(ctx.db, [item.rootId])).get(item.rootId) ?? [], EXTERNAL_ID_PROVIDERS.tmdbTv);
+    if (Object.keys(ids).length > 0) {
       return {
-        show: {
-          ids: {
-            ...(series.tmdbId ? { tmdb: series.tmdbId } : {}),
-            ...(series.imdbId ? { imdb: series.imdbId } : {}),
-          },
-        },
-        episode: {
-          season: item.seasonNumber,
-          number: item.episodeNumber,
-        },
+        show: { ids },
+        episode: { season: item.parentIndexNumber, number: item.indexNumber },
       };
     }
   }
-
   return null;
 }
 

@@ -40,7 +40,7 @@ export async function createServices(env: Env, options?: ServiceOptions): Promis
     fetchFn: options?.fetchFn,
   });
   const plugins = createDefaultPluginRegistry({ cache, fetchFn: options?.fetchFn });
-  const catalog = new MediaCatalog(db, tmdb, plugins);
+  const catalog = new MediaCatalog(db, { tmdb, plugins });
   const syncEngine = new SyncEngine(db, storageRegistry, catalog, tmdb, plugins);
   return { db, settings, storageRegistry, tmdb, plugins, catalog, syncEngine };
 }

@@ -8,11 +8,13 @@ export {
 export { MemoryCache, type CacheStore } from './cache';
 export {
   MediaCatalog,
+  makeSortTitle,
   type CatalogFile,
-  type KnownEpisodeMetadata,
-  type KnownMediaFile,
-  type KnownMetadata,
+  type ItemCard,
+  type ItemKey,
   type MediaUpsertHint,
+  type NewItem,
+  type StoredFile,
 } from './catalog';
 export type {
   AuthAdapter,
@@ -25,10 +27,26 @@ export type {
 } from './context';
 export type { JellyfinDatabase } from './db';
 export { formatLibraryViewDto, formatUserDto } from './dto';
+export { generateId } from './ids';
+export {
+  EXTERNAL_ID_PROVIDERS,
+  getExternalId,
+  heldItem,
+  liveItem,
+  loadExternalIds,
+  type ExternalId,
+} from './items';
 export { syncAllLiveTv, syncLiveTvSource, type LiveTvSyncResult } from './livetv/service';
 export { parseM3u } from './livetv/m3u';
 export { parseXmltv } from './livetv/xmltv';
-export { classifyFile, getBaseName, parseSubtitlePath, parseVideoPath, subtitleMatchesVideo } from './media/parser';
+export {
+  classifyFile,
+  getBaseName,
+  parseAudioPath,
+  parseSubtitlePath,
+  parseVideoPath,
+  subtitleMatchesVideo,
+} from './media/parser';
 export { TmdbClient, buildTmdbImageUrl } from './media/tmdb';
 export {
   BUILTIN_PLUGINS,

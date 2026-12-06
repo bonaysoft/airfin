@@ -8,6 +8,7 @@ import { MediaCatalog } from '../../src/catalog';
 import type { AuthAdapter, JellyfinUser } from '../../src/context';
 import { TmdbClient } from '../../src/media/tmdb';
 import { createDefaultPluginRegistry } from '../../src/plugins/registry';
+import * as liveTvSchema from '../../src/livetv/schema';
 import * as schema from '../../src/schema';
 import type { StorageProvider, StorageRegistry } from '../../src/storage';
 import { createSqliteD1 } from './d1';
@@ -70,9 +71,14 @@ function createFakeStorage(storageId: string): StorageRegistry {
   return { get: (id) => (id === storageId ? provider : undefined) };
 }
 
-async function createSchema(sqlite: DatabaseSync): Promise<void> {
+// Creates the tables a host's migrations would: the core's, and the live TV ones only for a
+// host that turns live TV on.
+async function createSchema(sqlite: DatabaseSync, liveTv: boolean): Promise<void> {
   const empty = await generateSQLiteDrizzleJson({});
-  const current = await generateSQLiteDrizzleJson(schema as Record<string, unknown>);
+  const current = await generateSQLiteDrizzleJson({
+    ...schema,
+    ...(liveTv ? liveTvSchema : {}),
+  } as Record<string, unknown>);
   for (const statement of await generateSQLiteMigration(empty, current)) {
     sqlite.exec(statement);
   }
@@ -82,10 +88,11 @@ export async function createHost(options: {
   basePath: string;
   tmdbFetch?: typeof fetch;
   accounts?: HostAccount[];
+  liveTv?: boolean;
 }) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec('PRAGMA foreign_keys = ON;');
-  await createSchema(sqlite);
+  await createSchema(sqlite, options.liveTv === true);
 
   const db = drizzle(createSqliteD1(sqlite));
   const cache = new MemoryCache();
@@ -101,6 +108,7 @@ export async function createHost(options: {
 
   const app = createJellyfinApp({
     basePath: options.basePath,
+    liveTv: options.liveTv,
     resolveDeps: () => ({
       db,
       auth,
@@ -110,10 +118,10 @@ export async function createHost(options: {
       server: { id: 'host-server-id', name: 'Host Jellyfin', language: 'zh-CN' },
     }),
   });
-  const catalog = new MediaCatalog(db, tmdb, createDefaultPluginRegistry({ cache }));
+  const catalog = new MediaCatalog(db, { tmdb, plugins: createDefaultPluginRegistry({ cache }) });
 
-  const now = new Date().toISOString();
-  const addLibrary = async (id: string, collectionType: 'movies' | 'tvshows') => {
+  const now = Date.now();
+  const addLibrary = async (id: string, collectionType: schema.CollectionType) => {
     await db.insert(schema.libraries).values({
       id,
       name: id,
@@ -133,5 +141,5 @@ export async function createHost(options: {
       headers: { ...(init?.headers ?? {}), 'X-Emby-Token': token },
     });
 
-  return { app, db, catalog, addLibrary, req, authed, tmdbCalls };
+  return { app, db, sqlite, catalog, addLibrary, req, authed, tmdbCalls };
 }

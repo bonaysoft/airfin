@@ -14,18 +14,23 @@ const movieFile = {
 
 async function ingestInception(host: Awaited<ReturnType<typeof createHost>>) {
   await host.addLibrary('lib-movies', 'movies');
-  return host.catalog.ingestMovie({
-    libraryId: 'lib-movies',
-    tmdbId: 27205,
-    metadata: {
-      title: 'Inception',
-      year: 2010,
-      overview: 'A thief who steals corporate secrets through dreams.',
-      posterPath: '/inception-poster.jpg',
-      genres: ['Science Fiction'],
+  const movie = await host.catalog.findOrCreateItem(
+    { type: 'Movie', provider: 'tmdb-movie', externalId: '27205' },
+    {
+      libraryId: 'lib-movies',
+      card: {
+        title: 'Inception',
+        year: 2010,
+        details: {
+          overview: 'A thief who steals corporate secrets through dreams.',
+          posterPath: '/inception-poster.jpg',
+          genres: ['Science Fiction'],
+        },
+      },
     },
-    file: movieFile,
-  });
+  );
+  await host.catalog.addFile(movie.id, movieFile);
+  return movie;
 }
 
 describe('Jellyfin core mounted by a host', () => {
@@ -144,19 +149,21 @@ describe('Jellyfin core mounted by a host', () => {
     const host = await createHost({ basePath: '/jellyfin' });
     const movie = await ingestInception(host);
     await host.addLibrary('lib-shows', 'tvshows');
-    const episode = await host.catalog.ingestEpisode({
-      libraryId: 'lib-shows',
-      series: { tmdbId: 1396, metadata: { title: 'Breaking Bad', year: 2008 } },
-      seasonNumber: 1,
-      episodeNumber: 2,
-      episode: { title: 'Cat’s in the Bag...' },
-      file: {
-        storageId: 'host-drive',
-        remoteId: 'file-bb-s01e02',
-        path: 'Shows/Breaking Bad/Season 01/Breaking Bad S01E02.mkv',
-        name: 'Breaking Bad S01E02.mkv',
-        size: 1_000_000_000,
-      },
+    const breakingBad = { provider: 'tmdb-tv', externalId: '1396' };
+    await host.catalog.findOrCreateItem(
+      { type: 'Series', ...breakingBad },
+      { libraryId: 'lib-shows', card: { title: 'Breaking Bad', year: 2008 } },
+    );
+    const episode = await host.catalog.findOrCreateItem(
+      { type: 'Episode', series: breakingBad, seasonNumber: 1, episodeNumber: 2 },
+      { card: { title: 'Cat’s in the Bag...' } },
+    );
+    await host.catalog.addFile(episode.id, {
+      storageId: 'host-drive',
+      remoteId: 'file-bb-s01e02',
+      path: 'Shows/Breaking Bad/Season 01/Breaking Bad S01E02.mkv',
+      name: 'Breaking Bad S01E02.mkv',
+      size: 1_000_000_000,
     });
 
     const res = await host.authed(

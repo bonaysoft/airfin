@@ -1,6 +1,7 @@
 import { index, integer, sqliteTable, text } from 'drizzle-orm/sqlite-core';
 
 export * from '@tftt/airfin-core/schema';
+export * from '@tftt/airfin-core/schema/live-tv';
 
 export const users = sqliteTable('users', {
   id: text('id').primaryKey(),

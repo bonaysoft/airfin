@@ -27,6 +27,7 @@ export function createStandaloneJellyfin(options?: ServiceOptions) {
         fetchFn: options?.fetchFn,
       };
     },
+    liveTv: true,
     extend: (app) => {
       app.route('/', createJellyfinHostRoutes(options));
     },
