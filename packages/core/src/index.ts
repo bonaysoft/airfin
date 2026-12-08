@@ -36,7 +36,12 @@ export {
   loadExternalIds,
   type ExternalId,
 } from './items';
-export { syncAllLiveTv, syncLiveTvSource, type LiveTvSyncResult } from './livetv/service';
+export {
+  syncAllLiveTv,
+  syncLiveTvSource,
+  type LiveTvSyncOptions,
+  type LiveTvSyncResult,
+} from './livetv/service';
 export { parseM3u } from './livetv/m3u';
 export { parseXmltv } from './livetv/xmltv';
 export {

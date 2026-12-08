@@ -4,6 +4,7 @@ import { createServices } from './services';
 import type { Env } from './types/env';
 
 const app = createApp();
+const LIVE_TV_CRON_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 export default {
   fetch: app.fetch,
@@ -15,7 +16,9 @@ export default {
   ): Promise<void> {
     const { db, syncEngine } = await createServices(env);
     const results = await syncEngine.syncStorages();
-    const liveTvResults = await syncAllLiveTv(db);
+    const liveTvResults = await syncAllLiveTv(db, undefined, {
+      minIntervalMs: LIVE_TV_CRON_INTERVAL_MS,
+    });
     console.log('[Airfin Cron Sync]', JSON.stringify({ results, liveTvResults }));
   },
 };
