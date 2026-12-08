@@ -217,3 +217,7 @@ curl -X PATCH http://127.0.0.1:8787/api/admin/items/<itemId>/tmdb \
 pnpm typecheck
 pnpm test
 ```
+
+## 许可证
+
+[AGPL-3.0-only](LICENSE)。把修改过的 Airfin 通过网络提供给他人使用时，必须向他们提供对应的源代码。
