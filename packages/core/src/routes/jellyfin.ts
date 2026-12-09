@@ -83,7 +83,8 @@ function getServerInfo(server: JellyfinServerInfo, localAddress: string) {
     LocalAddress: localAddress,
     ServerName: server.name,
     Version: '10.10.0',
-    ProductName: 'Airfin',
+    // [spec: clients-1]
+    ProductName: 'Jellyfin Server',
     Id: server.id,
     StartupWizardCompleted: true,
     OperatingSystem: 'Cloudflare Workers',
