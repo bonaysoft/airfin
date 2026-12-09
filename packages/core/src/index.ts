@@ -50,7 +50,7 @@ export {
   parseAudioPath,
   parseSubtitlePath,
   parseVideoPath,
-  subtitleMatchesVideo,
+  subtitleOwnerOf,
 } from './media/parser';
 export { TmdbClient, buildTmdbImageUrl } from './media/tmdb';
 export {

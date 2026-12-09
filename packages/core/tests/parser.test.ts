@@ -3,7 +3,7 @@ import {
   classifyFile,
   parseSubtitlePath,
   parseVideoPath,
-  subtitleMatchesVideo,
+  subtitleOwnerOf,
 } from '../src/media/parser';
 
 describe('media filename & directory parser', () => {
@@ -69,7 +69,7 @@ describe('media filename & directory parser', () => {
     });
   });
 
-  it('parses subtitle language, forced/default flags, and matches sibling video', () => {
+  it('parses subtitle language and flags from the words a release uses', () => {
     const zh = parseSubtitlePath('Movies/Inception (2010)/Inception (2010).zh-CN.default.srt');
     expect(zh.language).toBe('chi');
     expect(zh.displayTitle).toBe('简体中文');
@@ -82,17 +82,60 @@ describe('media filename & directory parser', () => {
     expect(enForced.isForced).toBe(true);
     expect(enForced.displayTitle).toBe('English (Forced)');
 
+    expect(parseSubtitlePath('movies/Arrival (2016)/Subs/English.srt')).toMatchObject({
+      language: 'eng',
+      displayTitle: 'English',
+    });
+    expect(parseSubtitlePath('movies/Arrival (2016)/Subs/English(SDH).srt').displayTitle).toBe('English (SDH)');
+    expect(parseSubtitlePath('movies/Frozen II (2019)/Subs/ara.srt')).toMatchObject({
+      language: 'ara',
+      displayTitle: 'العربية',
+    });
+    expect(parseSubtitlePath('movies/Swapped (2026)/Subs/Simplified.chi.srt').displayTitle).toBe('简体中文');
+    expect(parseSubtitlePath('movies/Swapped (2026)/Subs/Traditional.chi.srt').displayTitle).toBe('繁體中文');
+    expect(parseSubtitlePath('movies/Pay It Forward (2000)/Subs/Canadian.fre.srt')).toMatchObject({
+      language: 'fre',
+      displayTitle: 'Français',
+    });
+  });
+
+  it('leaves a subtitle whose name carries no language unknown', () => {
+    const named = parseSubtitlePath('movies/Frozen II (2019)/Frozen.II.2019.1080p.BluRay.x264.AAC5.1-[YTS.MX].srt');
+    expect(named).toMatchObject({ language: 'und', displayTitle: 'Unknown' });
+    expect(parseSubtitlePath('movies/Ita (1987)/Ita.1987.1080p.srt')).toMatchObject({ language: 'und' });
+  });
+
+  it('gives a subtitle the video it belongs to', () => {
+    const arrival = 'movies/Arrival (2016)/Arrival (2016).mp4';
     expect(
-      subtitleMatchesVideo(
-        'Movies/Inception (2010)/Inception (2010).zh-CN.default.srt',
-        'Movies/Inception (2010)/Inception (2010).mkv',
-      ),
-    ).toBe(true);
+      subtitleOwnerOf('movies/Arrival (2016)/Arrival (2016).zh-CN.default.srt', [
+        arrival,
+        'movies/Inception (2010)/Inception (2010).mkv',
+      ]),
+    ).toBe(arrival);
+    expect(subtitleOwnerOf('movies/Arrival (2016)/Subs/English.srt', [arrival])).toBe(arrival);
     expect(
-      subtitleMatchesVideo(
-        'Movies/Other/Inception (2010).zh-CN.srt',
-        'Movies/Inception (2010)/Inception (2010).mkv',
-      ),
-    ).toBe(false);
+      subtitleOwnerOf('movies/Arrival (2016)/Subs/2_English.srt', ['movies/Arrival (2016)/Arrival.2016.1080p.mkv']),
+    ).toBe('movies/Arrival (2016)/Arrival.2016.1080p.mkv');
+  });
+
+  it('refuses a subtitle two videos could own', () => {
+    expect(
+      subtitleOwnerOf('movies/Other/Inception (2010).zh-CN.srt', [
+        'movies/Inception (2010)/Inception (2010).mkv',
+      ]),
+    ).toBeNull();
+    expect(
+      subtitleOwnerOf('tv/Severance/Season 01/Subs/English.srt', [
+        'tv/Severance/Season 01/S01E01.mkv',
+        'tv/Severance/Season 01/S01E02.mkv',
+      ]),
+    ).toBeNull();
+    expect(
+      subtitleOwnerOf('tv/Severance/Season 01/Subs/S01E02.eng.srt', [
+        'tv/Severance/Season 01/S01E01.mkv',
+        'tv/Severance/Season 01/S01E02.mkv',
+      ]),
+    ).toBe('tv/Severance/Season 01/S01E02.mkv');
   });
 });

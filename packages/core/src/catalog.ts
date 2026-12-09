@@ -8,7 +8,7 @@ import {
   parseAudioPath,
   parseSubtitlePath,
   parseVideoPath,
-  subtitleMatchesVideo,
+  subtitleOwnerOf,
 } from './media/parser';
 import type { TmdbClient } from './media/tmdb';
 import type { PluginRegistry } from './plugins/registry';
@@ -338,16 +338,24 @@ export class MediaCatalog {
       await this.db.insert(mediaFiles).values(row);
     }
 
-    // Subtitles synced before their video are linked to it now.
     const subtitles = await this.db
       .select()
       .from(mediaSubtitles)
       .where(and(eq(mediaSubtitles.storageId, file.storageId), isNull(mediaSubtitles.deletedAt)));
-    for (const sub of subtitles) {
-      if (sub.fileId !== row.id && subtitleMatchesVideo(sub.remotePath, file.path)) {
+    if (subtitles.length) {
+      const videos = await this.db
+        .select({ id: mediaFiles.id, itemId: mediaFiles.itemId, remotePath: mediaFiles.remotePath })
+        .from(mediaFiles)
+        .where(and(eq(mediaFiles.storageId, file.storageId), isNull(mediaFiles.deletedAt)));
+      const owners = new Map(videos.map((video) => [video.remotePath, video]));
+      const videoPaths = [...owners.keys()];
+      for (const sub of subtitles) {
+        const ownerPath = subtitleOwnerOf(sub.remotePath, videoPaths);
+        const owner = ownerPath === null ? undefined : owners.get(ownerPath);
+        if (!owner || (sub.fileId === owner.id && sub.itemId === owner.itemId)) continue;
         await this.db
           .update(mediaSubtitles)
-          .set({ itemId: item.id, fileId: row.id, updatedAt: now })
+          .set({ itemId: owner.itemId, fileId: owner.id, updatedAt: now })
           .where(eq(mediaSubtitles.id, sub.id));
       }
     }
@@ -520,7 +528,11 @@ export class MediaCatalog {
       .select()
       .from(mediaFiles)
       .where(and(eq(mediaFiles.storageId, file.storageId), isNull(mediaFiles.deletedAt)));
-    const video = videos.find((candidate) => subtitleMatchesVideo(file.path, candidate.remotePath));
+    const ownerPath = subtitleOwnerOf(
+      file.path,
+      videos.map((candidate) => candidate.remotePath),
+    );
+    const video = videos.find((candidate) => candidate.remotePath === ownerPath);
 
     const [existing] = await this.db
       .select()

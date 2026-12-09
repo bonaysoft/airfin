@@ -67,4 +67,44 @@ describe('a library that spans several storages', () => {
     const [subtitle] = await host.db.select().from(schema.mediaSubtitles);
     expect(subtitle).toMatchObject({ storageId: 'other-drive', remoteId: 'obj-2', fileId: file!.id });
   });
+
+  it('files the subtitles a release keeps in a subfolder under their video', async () => {
+    const host = await createHost({
+      basePath: '/jellyfin',
+      tmdbFetch: async (input) => {
+        const path = new URL(String(input)).pathname;
+        if (path.endsWith('/search/movie')) return Response.json({ results: [{ id: 329865 }] });
+        if (path.endsWith('/movie/329865')) return Response.json({ id: 329865, title: 'Arrival' });
+        return Response.json({});
+      },
+    });
+    await host.addLibrary('lib-movies', 'movies');
+    const [library] = await host.db.select().from(schema.libraries);
+
+    await host.catalog.upsertFile(library!, {
+      storageId: 'other-drive',
+      remoteId: 'obj-1',
+      name: 'Arrival (2016).mp4',
+      path: 'movies/Arrival (2016)/Arrival (2016).mp4',
+      size: 10,
+    });
+    for (const [remoteId, name] of [
+      ['obj-2', 'English.srt'],
+      ['obj-3', 'Simplified.chi.srt'],
+    ] as const) {
+      await host.catalog.upsertFile(library!, {
+        storageId: 'other-drive',
+        remoteId,
+        name,
+        path: `movies/Arrival (2016)/Subs/${name}`,
+        size: 1,
+      });
+    }
+
+    const [file] = await host.db.select().from(schema.mediaFiles);
+    const subtitles = await host.db.select().from(schema.mediaSubtitles);
+    expect(subtitles).toHaveLength(2);
+    for (const subtitle of subtitles) expect(subtitle.fileId).toBe(file!.id);
+    expect(subtitles.map((subtitle) => subtitle.displayTitle).sort()).toEqual(['English', '简体中文']);
+  });
 });
