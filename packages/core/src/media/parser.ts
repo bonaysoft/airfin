@@ -70,33 +70,184 @@ export interface ParsedSubtitle {
   isForced: boolean;
 }
 
-const LANGUAGE_MAP: Record<string, { code: string; label: string }> = {
+interface SubtitleLanguage {
+  code: string;
+  label: string;
+}
+
+const LANGUAGE_LABELS: Record<string, SubtitleLanguage> = {
   zh: { code: 'chi', label: '中文' },
+  chi: { code: 'chi', label: '中文' },
+  zho: { code: 'chi', label: '中文' },
+  chinese: { code: 'chi', label: '中文' },
+  cn: { code: 'chi', label: '中文' },
+  中文: { code: 'chi', label: '中文' },
+  中字: { code: 'chi', label: '中文' },
   'zh-cn': { code: 'chi', label: '简体中文' },
   'zh-hans': { code: 'chi', label: '简体中文' },
   chs: { code: 'chi', label: '简体中文' },
   sc: { code: 'chi', label: '简体中文' },
-  chi: { code: 'chi', label: '中文' },
-  zho: { code: 'chi', label: '中文' },
+  simplified: { code: 'chi', label: '简体中文' },
+  简体: { code: 'chi', label: '简体中文' },
+  简中: { code: 'chi', label: '简体中文' },
   'zh-tw': { code: 'chi', label: '繁體中文' },
   'zh-hk': { code: 'chi', label: '繁體中文' },
   'zh-hant': { code: 'chi', label: '繁體中文' },
   cht: { code: 'chi', label: '繁體中文' },
   tc: { code: 'chi', label: '繁體中文' },
+  traditional: { code: 'chi', label: '繁體中文' },
+  繁体: { code: 'chi', label: '繁體中文' },
+  繁中: { code: 'chi', label: '繁體中文' },
   en: { code: 'eng', label: 'English' },
   eng: { code: 'eng', label: 'English' },
+  english: { code: 'eng', label: 'English' },
   'en-us': { code: 'eng', label: 'English' },
+  'en-gb': { code: 'eng', label: 'English' },
+  英文: { code: 'eng', label: 'English' },
   ja: { code: 'jpn', label: '日本語' },
   jp: { code: 'jpn', label: '日本語' },
   jpn: { code: 'jpn', label: '日本語' },
+  japanese: { code: 'jpn', label: '日本語' },
   ko: { code: 'kor', label: '한국어' },
   kor: { code: 'kor', label: '한국어' },
+  korean: { code: 'kor', label: '한국어' },
   fr: { code: 'fre', label: 'Français' },
   fre: { code: 'fre', label: 'Français' },
+  fra: { code: 'fre', label: 'Français' },
+  french: { code: 'fre', label: 'Français' },
   de: { code: 'ger', label: 'Deutsch' },
   ger: { code: 'ger', label: 'Deutsch' },
+  deu: { code: 'ger', label: 'Deutsch' },
+  german: { code: 'ger', label: 'Deutsch' },
   es: { code: 'spa', label: 'Español' },
   spa: { code: 'spa', label: 'Español' },
+  spanish: { code: 'spa', label: 'Español' },
+  afr: { code: 'afr', label: 'Afrikaans' },
+  alb: { code: 'alb', label: 'Albanian' },
+  sqi: { code: 'alb', label: 'Albanian' },
+  amh: { code: 'amh', label: 'Amharic' },
+  ara: { code: 'ara', label: 'العربية' },
+  arabic: { code: 'ara', label: 'العربية' },
+  arm: { code: 'arm', label: 'Armenian' },
+  hye: { code: 'arm', label: 'Armenian' },
+  asm: { code: 'asm', label: 'Assamese' },
+  aze: { code: 'aze', label: 'Azerbaijani' },
+  baq: { code: 'baq', label: 'Basque' },
+  eus: { code: 'baq', label: 'Basque' },
+  bel: { code: 'bel', label: 'Belarusian' },
+  ben: { code: 'ben', label: 'Bengali' },
+  bos: { code: 'bos', label: 'Bosnian' },
+  bul: { code: 'bul', label: 'Bulgarian' },
+  bur: { code: 'bur', label: 'Burmese' },
+  mya: { code: 'bur', label: 'Burmese' },
+  cat: { code: 'cat', label: 'Català' },
+  ceb: { code: 'ceb', label: 'Cebuano' },
+  cze: { code: 'cze', label: 'Čeština' },
+  ces: { code: 'cze', label: 'Čeština' },
+  cym: { code: 'wel', label: 'Welsh' },
+  wel: { code: 'wel', label: 'Welsh' },
+  dan: { code: 'dan', label: 'Dansk' },
+  danish: { code: 'dan', label: 'Dansk' },
+  dut: { code: 'dut', label: 'Nederlands' },
+  nld: { code: 'dut', label: 'Nederlands' },
+  dutch: { code: 'dut', label: 'Nederlands' },
+  epo: { code: 'epo', label: 'Esperanto' },
+  est: { code: 'est', label: 'Estonian' },
+  fao: { code: 'fao', label: 'Faroese' },
+  fil: { code: 'fil', label: 'Filipino' },
+  tgl: { code: 'tgl', label: 'Tagalog' },
+  fin: { code: 'fin', label: 'Suomi' },
+  finnish: { code: 'fin', label: 'Suomi' },
+  geo: { code: 'geo', label: 'Georgian' },
+  kat: { code: 'geo', label: 'Georgian' },
+  glg: { code: 'glg', label: 'Galego' },
+  gle: { code: 'gle', label: 'Irish' },
+  gre: { code: 'gre', label: 'Ελληνικά' },
+  ell: { code: 'gre', label: 'Ελληνικά' },
+  greek: { code: 'gre', label: 'Ελληνικά' },
+  guj: { code: 'guj', label: 'Gujarati' },
+  heb: { code: 'heb', label: 'עברית' },
+  hebrew: { code: 'heb', label: 'עברית' },
+  hin: { code: 'hin', label: 'हिन्दी' },
+  hindi: { code: 'hin', label: 'हिन्दी' },
+  hrv: { code: 'hrv', label: 'Hrvatski' },
+  hun: { code: 'hun', label: 'Magyar' },
+  hungarian: { code: 'hun', label: 'Magyar' },
+  ice: { code: 'ice', label: 'Íslenska' },
+  isl: { code: 'ice', label: 'Íslenska' },
+  ind: { code: 'ind', label: 'Bahasa Indonesia' },
+  indonesian: { code: 'ind', label: 'Bahasa Indonesia' },
+  ita: { code: 'ita', label: 'Italiano' },
+  italian: { code: 'ita', label: 'Italiano' },
+  jav: { code: 'jav', label: 'Javanese' },
+  kan: { code: 'kan', label: 'Kannada' },
+  kaz: { code: 'kaz', label: 'Kazakh' },
+  khm: { code: 'khm', label: 'Khmer' },
+  kur: { code: 'kur', label: 'Kurdish' },
+  lao: { code: 'lao', label: 'Lao' },
+  lat: { code: 'lat', label: 'Latin' },
+  lav: { code: 'lav', label: 'Latvian' },
+  lit: { code: 'lit', label: 'Lithuanian' },
+  mac: { code: 'mac', label: 'Macedonian' },
+  mkd: { code: 'mac', label: 'Macedonian' },
+  mal: { code: 'mal', label: 'Malayalam' },
+  mar: { code: 'mar', label: 'Marathi' },
+  may: { code: 'may', label: 'Bahasa Melayu' },
+  msa: { code: 'may', label: 'Bahasa Melayu' },
+  malay: { code: 'may', label: 'Bahasa Melayu' },
+  mne: { code: 'mne', label: 'Montenegrin' },
+  mni: { code: 'mni', label: 'Manipuri' },
+  mon: { code: 'mon', label: 'Mongolian' },
+  nep: { code: 'nep', label: 'Nepali' },
+  nor: { code: 'nor', label: 'Norsk' },
+  norwegian: { code: 'nor', label: 'Norsk' },
+  pan: { code: 'pan', label: 'Punjabi' },
+  per: { code: 'per', label: 'فارسی' },
+  fas: { code: 'per', label: 'فارسی' },
+  persian: { code: 'per', label: 'فارسی' },
+  farsi: { code: 'per', label: 'فارسی' },
+  pol: { code: 'pol', label: 'Polski' },
+  polish: { code: 'pol', label: 'Polski' },
+  por: { code: 'por', label: 'Português' },
+  portuguese: { code: 'por', label: 'Português' },
+  pus: { code: 'pus', label: 'Pashto' },
+  rum: { code: 'rum', label: 'Română' },
+  ron: { code: 'rum', label: 'Română' },
+  romanian: { code: 'rum', label: 'Română' },
+  rus: { code: 'rus', label: 'Русский' },
+  russian: { code: 'rus', label: 'Русский' },
+  sin: { code: 'sin', label: 'Sinhala' },
+  slo: { code: 'slo', label: 'Slovenčina' },
+  slk: { code: 'slo', label: 'Slovenčina' },
+  slv: { code: 'slv', label: 'Slovenščina' },
+  som: { code: 'som', label: 'Somali' },
+  srp: { code: 'srp', label: 'Српски' },
+  swa: { code: 'swa', label: 'Kiswahili' },
+  swedish: { code: 'swe', label: 'Svenska' },
+  swe: { code: 'swe', label: 'Svenska' },
+  tam: { code: 'tam', label: 'Tamil' },
+  tel: { code: 'tel', label: 'Telugu' },
+  tha: { code: 'tha', label: 'ไทย' },
+  thai: { code: 'tha', label: 'ไทย' },
+  tib: { code: 'tib', label: 'Tibetan' },
+  bod: { code: 'tib', label: 'Tibetan' },
+  tur: { code: 'tur', label: 'Türkçe' },
+  turkish: { code: 'tur', label: 'Türkçe' },
+  ukr: { code: 'ukr', label: 'Українська' },
+  ukrainian: { code: 'ukr', label: 'Українська' },
+  urd: { code: 'urd', label: 'Urdu' },
+  uzb: { code: 'uzb', label: 'Uzbek' },
+  vie: { code: 'vie', label: 'Tiếng Việt' },
+  vietnamese: { code: 'vie', label: 'Tiếng Việt' },
+  yid: { code: 'yid', label: 'Yiddish' },
+  zul: { code: 'zul', label: 'Zulu' },
+};
+
+const SUBTITLE_FLAGS: Record<string, 'forced' | 'hearingImpaired'> = {
+  forced: 'forced',
+  sdh: 'hearingImpaired',
+  hi: 'hearingImpaired',
+  cc: 'hearingImpaired',
 };
 
 export function getExtension(filePath: string): string {
@@ -340,35 +491,48 @@ export function parseVideoPath(
   };
 }
 
+const VARIANT_LANGUAGE_LABELS = {
+  simplified: new Set(['simplified', '简体', '简中']),
+  traditional: new Set(['traditional', '繁体', '繁中']),
+};
+
 export function parseSubtitlePath(filePath: string): ParsedSubtitle {
   const directory = getDirectory(filePath);
   const fileName = getBaseName(filePath);
   const codec = getExtension(fileName) || 'srt';
   const stem = getStem(fileName);
 
-  // Parse trailing dot-separated tokens for language / flags
   const tokens = stem.split('.');
+  const languageTokens = tokens.length === 1 ? tokens : tokens.slice(Math.max(1, tokens.length - 3));
   let language = 'und';
   let displayTitle = 'Unknown';
   let isDefault = false;
   let isForced = false;
+  let hearingImpaired = false;
 
-  // Inspect up to last 3 tokens (avoiding first token which is the base title)
-  for (let i = tokens.length - 1; i >= Math.max(1, tokens.length - 3); i--) {
-    const tok = tokens[i]!.toLowerCase().trim();
-    if (tok === 'default') {
-      isDefault = true;
-    } else if (tok === 'forced') {
-      isForced = true;
-    } else if (LANGUAGE_MAP[tok]) {
-      language = LANGUAGE_MAP[tok]!.code;
-      displayTitle = LANGUAGE_MAP[tok]!.label;
+  for (const token of languageTokens) {
+    for (const part of subtitleNameParts(token)) {
+      const flag = SUBTITLE_FLAGS[part];
+      if (part === 'default') isDefault = true;
+      else if (flag === 'forced') isForced = true;
+      else if (flag === 'hearingImpaired') hearingImpaired = true;
+      else {
+        const found = LANGUAGE_LABELS[part];
+        if (found) {
+          language = found.code;
+          displayTitle = found.label;
+        }
+      }
     }
   }
 
-  if (isForced) {
-    displayTitle = `${displayTitle} (Forced)`;
+  if (language === 'chi') {
+    const named = tokens.flatMap(subtitleNameParts);
+    if (named.some((part) => VARIANT_LANGUAGE_LABELS.simplified.has(part))) displayTitle = '简体中文';
+    if (named.some((part) => VARIANT_LANGUAGE_LABELS.traditional.has(part))) displayTitle = '繁體中文';
   }
+  if (isForced) displayTitle = `${displayTitle} (Forced)`;
+  if (hearingImpaired) displayTitle = `${displayTitle} (SDH)`;
 
   return {
     directory,
@@ -382,11 +546,43 @@ export function parseSubtitlePath(filePath: string): ParsedSubtitle {
   };
 }
 
-export function subtitleMatchesVideo(subtitlePath: string, videoPath: string): boolean {
-  if (getDirectory(subtitlePath) !== getDirectory(videoPath)) {
-    return false;
+function subtitleNameParts(token: string): string[] {
+  return token
+    .toLowerCase()
+    .split(/[^\p{Letter}\p{Number}-]+/u)
+    .filter(Boolean);
+}
+
+function underDirectory(directory: string, ancestor: string): boolean {
+  return ancestor === '' || directory === ancestor || directory.startsWith(`${ancestor}/`);
+}
+
+export function subtitleOwnerOf(subtitlePath: string, videoPaths: readonly string[]): string | null {
+  const directory = getDirectory(subtitlePath);
+  const stem = getStem(getBaseName(subtitlePath)).toLowerCase();
+  const byDirectory = new Map<string, string[]>();
+  const named: { path: string; length: number }[] = [];
+
+  for (const path of videoPaths) {
+    const videoDirectory = getDirectory(path);
+    const siblings = byDirectory.get(videoDirectory);
+    if (siblings) siblings.push(path);
+    else byDirectory.set(videoDirectory, [path]);
+
+    const videoStem = getStem(getBaseName(path)).toLowerCase();
+    const names = stem === videoStem || stem.startsWith(`${videoStem}.`) || stem.startsWith(`${videoStem}_`);
+    if (names && underDirectory(directory, videoDirectory)) named.push({ path, length: videoStem.length });
   }
-  const videoStem = getStem(getBaseName(videoPath)).toLowerCase();
-  const subStem = getStem(getBaseName(subtitlePath)).toLowerCase();
-  return subStem === videoStem || subStem.startsWith(`${videoStem}.`) || subStem.startsWith(`${videoStem}_`);
+
+  if (named.length) {
+    named.sort((a, b) => b.length - a.length || a.path.localeCompare(b.path));
+    return named[0]!.path;
+  }
+
+  for (let current = directory; ; ) {
+    const siblings = byDirectory.get(current);
+    if (siblings) return siblings.length === 1 ? siblings[0]! : null;
+    if (current === '') return null;
+    current = getDirectory(current);
+  }
 }
