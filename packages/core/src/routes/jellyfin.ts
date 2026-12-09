@@ -31,6 +31,7 @@ import {
 } from '../schema';
 import { liveTvChannels, liveTvPrograms, liveTvSources } from '../livetv/schema';
 import {
+  type CustomListSummaryInfo,
   decodeGenreId,
   decodePersonId,
   formatCustomListDto,
@@ -849,7 +850,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
       }
 
       const listIds = filteredLists.map((l) => l.id);
-      const summaryMap = new Map<string, { childCount: number; posterPath: string | null; backdropPath: string | null }>();
+      const summaryMap = new Map<string, CustomListSummaryInfo>();
       for (const chunk of chunkArray(listIds, D1_IN_CHUNK_SIZE)) {
         const chunkMap = await loadCustomListSummaryMap(db, chunk);
         for (const [k, v] of chunkMap.entries()) summaryMap.set(k, v);

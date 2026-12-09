@@ -87,4 +87,73 @@ describe('Music libraries', () => {
     expect((await albums()).Items).toEqual([]);
     expect(typeCounts()).toEqual([]);
   });
+
+  it('announces a playlist by the media it holds [spec: playlists-1]', async () => {
+    const { req, mockStorage } = createTestEnv();
+    const adminHeaders = {
+      Authorization: 'Bearer test-admin-token',
+      'Content-Type': 'application/json',
+    };
+
+    await req('/api/admin/libraries', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({
+        name: 'Music',
+        collectionType: 'music',
+        storageId: 'mock-drive',
+        rootFolderId: 'Music',
+      }),
+    });
+    await req('/api/admin/users', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ username: 'collector', password: 'pw', isAdmin: true }),
+    });
+    const auth = (await (
+      await req('/Users/AuthenticateByName', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ Username: 'collector', Pw: 'pw' }),
+      })
+    ).json()) as { AccessToken: string };
+    const headers = { 'X-Emby-Token': auth.AccessToken };
+
+    await mockStorage.upsertFile({
+      remoteId: 'p1',
+      path: 'Music/Daft Punk/Discovery (2001)/01 - One More Time.flac',
+    });
+    await mockStorage.upsertFile({
+      remoteId: 'p2',
+      path: 'Music/Daft Punk/Discovery (2001)/02 - Aerodynamic.flac',
+    });
+    await req('/api/admin/sync', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ storageId: 'mock-drive' }),
+    });
+
+    const tracks = (await (
+      await req('/Items?IncludeItemTypes=Audio&Recursive=true', { headers })
+    ).json()) as { Items: Array<{ Id: string }> };
+    expect(tracks.Items).toHaveLength(2);
+
+    const created = await req('/Playlists', {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ Name: 'Discovery', Ids: tracks.Items.map((t) => t.Id) }),
+    });
+    expect(created.status).toBe(200);
+    const { Id: playlistId } = (await created.json()) as { Id: string };
+
+    const detail = (await (
+      await req(`/Items/${playlistId}`, { headers })
+    ).json()) as { MediaType?: string };
+    expect(detail.MediaType).toBe('Audio');
+
+    const lists = (await (
+      await req('/Items?IncludeItemTypes=Playlist', { headers })
+    ).json()) as { Items: Array<{ Id: string; MediaType?: string }> };
+    expect(lists.Items.find((l) => l.Id === playlistId)?.MediaType).toBe('Audio');
+  });
 });
