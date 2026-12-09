@@ -6,7 +6,7 @@ import type { JellyfinEnv, JellyfinUser } from '../context';
 import type { JellyfinDatabase } from '../db';
 import { formatBaseItemDto } from '../dto';
 import { generateId } from '../ids';
-import { EXTERNAL_ID_PROVIDERS, heldItem, liveItem } from '../items';
+import { EXTERNAL_ID_PROVIDERS, heldItem, liveItem, mediaTypeOf } from '../items';
 import {
   customListItems,
   customLists,
@@ -51,6 +51,14 @@ export interface CustomListSummaryInfo {
   childCount: number;
   posterPath: string | null;
   backdropPath: string | null;
+  // [spec: playlists-1]
+  mediaType: 'Audio' | 'Video' | undefined;
+}
+
+function listMediaType(type: ItemType): 'Audio' | 'Video' | undefined {
+  const mediaType = mediaTypeOf(type);
+  if (mediaType === 'Audio') return 'Audio';
+  return mediaType ? 'Video' : undefined;
 }
 
 function imagePathToTag(path?: string | null, fallback = 'primary'): string | undefined {
@@ -68,6 +76,7 @@ export async function loadCustomListSummaryMap(
   const entries = await db
     .select({
       listId: customListItems.listId,
+      type: mediaItems.type,
       details: mediaItems.details,
     })
     .from(customListItems)
@@ -82,7 +91,12 @@ export async function loadCustomListSummaryMap(
     .orderBy(asc(customListItems.position));
 
   for (const e of entries) {
-    const cur = map.get(e.listId) ?? { childCount: 0, posterPath: null, backdropPath: null };
+    const cur = map.get(e.listId) ?? {
+      childCount: 0,
+      posterPath: null,
+      backdropPath: null,
+      mediaType: listMediaType(e.type),
+    };
     cur.childCount += 1;
     if (!cur.posterPath) cur.posterPath = e.details.posterPath ?? e.details.stillPath ?? null;
     if (!cur.backdropPath) cur.backdropPath = e.details.backdropPath ?? e.details.stillPath ?? null;
@@ -94,12 +108,12 @@ export async function loadCustomListSummaryMap(
 export function formatCustomListDto(
   list: CustomListRow,
   serverId: string,
-  summary?: number | CustomListSummaryInfo,
+  summary?: CustomListSummaryInfo,
   isFavorite = false,
 ) {
-  const childCount = typeof summary === 'number' ? summary : (summary?.childCount ?? 0);
-  const fallbackPoster = typeof summary === 'object' ? summary.posterPath : null;
-  const fallbackBackdrop = typeof summary === 'object' ? summary.backdropPath : null;
+  const childCount = summary?.childCount ?? 0;
+  const fallbackPoster = summary?.posterPath ?? null;
+  const fallbackBackdrop = summary?.backdropPath ?? null;
 
   const primaryTag = imagePathToTag(list.details.posterPath ?? fallbackPoster, 'primary');
   const backdropTag = imagePathToTag(list.details.backdropPath ?? fallbackBackdrop, 'backdrop');
@@ -110,7 +124,8 @@ export function formatCustomListDto(
     Id: list.id,
     Type: list.kind, // 'Playlist' | 'BoxSet'
     IsFolder: true,
-    MediaType: 'Video',
+    // [spec: playlists-1]
+    MediaType: summary?.mediaType ?? 'Video',
     Overview: list.details.overview,
     DateCreated: new Date(list.createdAt).toISOString(),
     ChildCount: childCount,

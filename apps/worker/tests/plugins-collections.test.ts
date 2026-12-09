@@ -282,6 +282,10 @@ describe('Built-in Plugins, Auto Collections & Playlists', () => {
     const bobReadPl = await t.req(`/Playlists/${playlistId}/Items`, { headers: bobHeaders });
     expect(bobReadPl.status).toBe(403);
 
+    // A playlist of films is a video playlist [spec: playlists-1]
+    const plDetailRes = await t.req(`/Items/${playlistId}`, { headers: aliceHeaders });
+    expect(((await plDetailRes.json()) as { MediaType?: string }).MediaType).toBe('Video');
+
     // Playlist cover image falls back to first movie poster
     const plImgRes = await t.req(`/Items/${playlistId}/Images/Primary`);
     expect(plImgRes.status).toBe(302);
