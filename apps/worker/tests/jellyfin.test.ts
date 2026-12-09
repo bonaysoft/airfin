@@ -545,4 +545,36 @@ describe('Jellyfin API, 302 DirectPlay, and multi-user isolation', () => {
     ).json()) as { TotalRecordCount: number };
     expect(episodes.TotalRecordCount).toBe(2);
   });
+
+  it('announces itself under the product name a Jellyfin client checks [spec: clients-1]', async () => {
+    const { req } = createTestEnv();
+    const adminHeaders = {
+      Authorization: 'Bearer test-admin-token',
+      'Content-Type': 'application/json',
+    };
+
+    const publicInfo = (await (await req('/System/Info/Public')).json()) as {
+      ProductName: string;
+      ServerName: string;
+    };
+    expect(publicInfo).toMatchObject({ ProductName: 'Jellyfin Server', ServerName: 'Airfin Test' });
+
+    await req('/api/admin/users', {
+      method: 'POST',
+      headers: adminHeaders,
+      body: JSON.stringify({ username: 'prober', password: 'pw', isAdmin: false }),
+    });
+    const auth = (await (
+      await req('/Users/AuthenticateByName', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ Username: 'prober', Pw: 'pw' }),
+      })
+    ).json()) as { AccessToken: string };
+
+    const signedInInfo = (await (
+      await req('/System/Info', { headers: { 'X-Emby-Token': auth.AccessToken } })
+    ).json()) as { ProductName: string };
+    expect(signedInInfo.ProductName).toBe('Jellyfin Server');
+  });
 });
