@@ -9,13 +9,22 @@ function createMockTmdbFetch(): typeof fetch {
     if (path.endsWith('/search/movie')) {
       const q = (url.searchParams.get('query') || '').toLowerCase();
       if (q.includes('frozen 2') || q.includes('frozen ii')) {
-        return new Response(JSON.stringify({ results: [{ id: 330457 }] }), { status: 200 });
+        return new Response(
+          JSON.stringify({ results: [{ id: 330457, title: 'Frozen 2', release_date: '2019-11-20' }] }),
+          { status: 200 },
+        );
       }
       if (q.includes('frozen')) {
-        return new Response(JSON.stringify({ results: [{ id: 109445 }] }), { status: 200 });
+        return new Response(
+          JSON.stringify({ results: [{ id: 109445, title: 'Frozen', release_date: '2013-11-27' }] }),
+          { status: 200 },
+        );
       }
       if (q.includes('inception')) {
-        return new Response(JSON.stringify({ results: [{ id: 27205 }] }), { status: 200 });
+        return new Response(
+          JSON.stringify({ results: [{ id: 27205, title: 'Inception', release_date: '2010-07-16' }] }),
+          { status: 200 },
+        );
       }
       return new Response(JSON.stringify({ results: [] }), { status: 200 });
     }
