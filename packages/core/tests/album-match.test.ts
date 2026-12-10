@@ -39,7 +39,7 @@ describe('rankAlbumCandidates', () => {
   );
 
   it.each(['孙燕姿 同名专辑', '孫燕姿同名專輯'])(
-    '[spec: matching-4] matches %s without using artist credits to order albums',
+    '[spec: matching-6] ranks the credited artist first among albums named %s',
     (title) => {
       const names = [{ value: '孙燕姿 同名专辑' }, { value: '孫燕姿同名專輯' }] as const;
       const albums: readonly AlbumCandidateSource[] = [
@@ -57,12 +57,31 @@ describe('rankAlbumCandidates', () => {
 
       const ranked = rankAlbumCandidates({ title, creator: 'Another Artist' }, albums);
 
-      expect(ranked.map(({ candidate }) => candidate.id)).toEqual(['debut', 'same-name', 'other']);
+      expect(ranked.map(({ candidate }) => candidate.id)).toEqual(['same-name', 'debut', 'other']);
       expect(ranked[0]?.matchedName).toEqual({ value: title });
-      expect(ranked[0]?.candidate.credits).toEqual(['孫燕姿', 'Stefanie Sun']);
-      expect(ranked[0]?.candidate.year).toBeUndefined();
+      expect(ranked[1]?.matchedName).toEqual({ value: title });
+      expect(ranked[1]?.candidate.credits).toEqual(['孫燕姿', 'Stefanie Sun']);
+      expect(ranked[1]?.candidate.year).toBeUndefined();
+      expect(ranked[2]?.matchedName).toBeUndefined();
+      expect(ranked.map(({ creditMatched }) => creditMatched)).toEqual([true, false, false]);
     },
   );
+
+  it('[spec: matching-6] distinguishes Greatest Hits albums by artist', () => {
+    const albums: readonly AlbumCandidateSource[] = [
+      { id: 'queen', title: 'Greatest Hits', artist: 'Queen' },
+      { id: 'unrelated', title: 'Rumours', artist: 'Fleetwood Mac' },
+      { id: 'fleetwood-mac', title: 'Greatest Hits', artists: ['Fleetwood Mac'] },
+    ];
+
+    const ranked = rankAlbumCandidates({ title: 'Greatest Hits', creator: 'Fleetwood Mac' }, albums);
+
+    expect(ranked.map(({ candidate, creditMatched }) => [candidate.id, creditMatched])).toEqual([
+      ['fleetwood-mac', true],
+      ['queen', false],
+      ['unrelated', true],
+    ]);
+  });
 
   it.each([
     ['後青春期的詩', '后青春期的诗'],

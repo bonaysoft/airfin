@@ -56,8 +56,20 @@ describe('rankCandidates', () => {
     const ranked = rankCandidates({ title: 'Arrival', year: 2016 }, [localized, original]);
 
     expect(ranked).toEqual([
-      { candidate: original, matchedName: originalName, yearMatched: true, typeMatched: false },
-      { candidate: localized, matchedName: localizedName, yearMatched: false, typeMatched: false },
+      {
+        candidate: original,
+        matchedName: originalName,
+        creditMatched: false,
+        yearMatched: true,
+        typeMatched: false,
+      },
+      {
+        candidate: localized,
+        matchedName: localizedName,
+        creditMatched: false,
+        yearMatched: false,
+        typeMatched: false,
+      },
     ]);
   });
 
@@ -90,10 +102,85 @@ describe('rankCandidates', () => {
     const ranked = rankCandidates({ title: 'The Thing', year: 1982 }, [remake, original]);
 
     expect(ranked).toEqual([
-      { candidate: original, matchedName: matchingName, yearMatched: true, typeMatched: false },
-      { candidate: remake, matchedName: primaryName, yearMatched: false, typeMatched: false },
+      {
+        candidate: original,
+        matchedName: matchingName,
+        creditMatched: false,
+        yearMatched: true,
+        typeMatched: false,
+      },
+      {
+        candidate: remake,
+        matchedName: primaryName,
+        creditMatched: false,
+        yearMatched: false,
+        typeMatched: false,
+      },
     ]);
   });
+
+  it('[spec: matching-6] ranks a full maker match ahead of a year match for the same name', () => {
+    const name = { value: 'In Concert' };
+    const yearMatch: Candidate = {
+      id: 'year',
+      names: [name],
+      type: 'album',
+      credits: ['Artist One & Friends', 'Artist'],
+      year: 2024,
+    };
+    const makerMatch: Candidate = {
+      id: 'maker',
+      names: [name],
+      type: 'album',
+      credits: ['Guest Artist', 'Artist One'],
+      year: 2020,
+    };
+
+    const guess = { title: 'In Concert', creator: ' ＡＲＴＩＳＴ－ＯＮＥ ', year: 2024 };
+    const ranked = rankCandidates(guess, [yearMatch, makerMatch]);
+
+    expect(ranked).toEqual([
+      { candidate: makerMatch, matchedName: name, creditMatched: true, yearMatched: false, typeMatched: false },
+      { candidate: yearMatch, matchedName: name, creditMatched: false, yearMatched: true, typeMatched: false },
+    ]);
+  });
+
+  it('[spec: matching-6] ranks the named artist first among three Greatest Hits candidates', () => {
+    const candidates: Candidate[] = ['First Artist', 'Second Artist', 'Third Artist'].map((artist) => ({
+      id: artist,
+      names: [{ value: 'Greatest Hits' }],
+      type: 'album',
+      credits: [artist],
+    }));
+
+    const ranked = rankCandidates({ title: 'Greatest Hits', creator: 'Third Artist' }, candidates);
+
+    expect(ranked.map(({ candidate, creditMatched }) => [candidate.id, creditMatched])).toEqual([
+      ['Third Artist', true],
+      ['First Artist', false],
+      ['Second Artist', false],
+    ]);
+  });
+
+  it.each([{}, { creator: null }, { creator: '' }, { creator: '!? +　' }])(
+    '[spec: matching-6] keeps the previous order when the guess names no maker (%j)',
+    (creatorGuess) => {
+      const name = { value: 'In Concert' };
+      const candidates: Candidate[] = [
+        { id: 'older', names: [name], type: 'album', credits: [''], year: 2020 },
+        { id: 'first', names: [name], type: 'album', credits: ['!?'], year: 2024 },
+        { id: 'second', names: [name], type: 'album', credits: ['Other Artist'], year: 2024 },
+      ];
+
+      const ranked = rankCandidates({ title: 'In Concert', year: 2024, ...creatorGuess }, candidates);
+
+      expect(ranked.map(({ candidate, creditMatched }) => [candidate.id, creditMatched])).toEqual([
+        ['first', false],
+        ['second', false],
+        ['older', false],
+      ]);
+    },
+  );
 
   it.each([
     ['The.Zone of Interest', 'The Zone of Interest'],
@@ -123,7 +210,7 @@ describe('rankCandidates', () => {
     ]);
   });
 
-  it('[spec: matching-4] uses NFKC, case and whitespace while ignoring creator credits', () => {
+  it('[spec: matching-4] normalizes titles and reports name and maker matches separately', () => {
     const guess: Guess = { title: '  ＡＢＣ\t传说  ', creator: 'The Director', year: null };
     const offeredName = { value: 'abc  传说' };
     const candidates: Candidate[] = [
@@ -136,11 +223,12 @@ describe('rankCandidates', () => {
     const ranked = rankCandidates(guess, candidates);
 
     expect(ranked.map(({ candidate }) => candidate.id)).toEqual([
-      'offered', 'script', 'suffix', 'creator',
+      'offered', 'creator', 'script', 'suffix',
     ]);
     expect(ranked.map(({ matchedName }) => matchedName)).toEqual([
       offeredName, undefined, undefined, undefined,
     ]);
+    expect(ranked.map(({ creditMatched }) => creditMatched)).toEqual([false, true, false, false]);
   });
 });
 

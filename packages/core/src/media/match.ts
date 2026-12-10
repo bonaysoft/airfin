@@ -19,6 +19,7 @@ export interface Candidate<Id = string> {
 export interface RankedCandidate<Id = string> {
   candidate: Candidate<Id>;
   matchedName?: CandidateName;
+  creditMatched: boolean;
   yearMatched: boolean;
   typeMatched: boolean;
 }
@@ -40,6 +41,7 @@ export function rankCandidates<Id>(
   options?: { type?: CandidateType },
 ): RankedCandidate<Id>[] {
   const title = normalizeName(guess.title);
+  const creator = normalizeName(guess.creator ?? '');
   const scored = candidates.map((candidate, index) => {
     let matchedName: CandidateName | undefined;
     for (const name of candidate.names) {
@@ -54,6 +56,8 @@ export function rankCandidates<Id>(
       ranked: {
         candidate,
         matchedName,
+        creditMatched:
+          creator !== '' && (candidate.credits?.some((credit) => normalizeName(credit) === creator) ?? false),
         yearMatched: guess.year != null && guess.year === candidate.year,
         typeMatched: options?.type === candidate.type,
       },
@@ -63,6 +67,7 @@ export function rankCandidates<Id>(
   scored.sort(
     (a, b) =>
       Number(Boolean(b.ranked.matchedName)) - Number(Boolean(a.ranked.matchedName)) ||
+      Number(b.ranked.creditMatched) - Number(a.ranked.creditMatched) ||
       Number(b.ranked.yearMatched) - Number(a.ranked.yearMatched) ||
       compareNamePreference(a.ranked.matchedName, b.ranked.matchedName) ||
       Number(b.ranked.typeMatched) - Number(a.ranked.typeMatched) ||

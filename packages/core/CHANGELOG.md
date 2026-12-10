@@ -2,6 +2,11 @@
 
 Entries start here. What came before is in the git history.
 
+## 1.3.1
+
+- A match on the maker named in the guess takes priority over a year match.
+- Every ranked candidate reports whether its maker matched in `creditMatched`.
+
 ## 1.3.0
 
 - `rankAlbumCandidates` and `rankBookCandidates` project an album's or a book's own answer into `Candidate[]` and rank it with `rankCandidates`: an album by the names its catalog supplies, a book by its title and its localized title. A host ranks music and books with the same rule as films.
