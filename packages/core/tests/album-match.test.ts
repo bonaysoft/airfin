@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'vitest';
+import { rankAlbumCandidates, type AlbumCandidateSource } from '../src';
+
+describe('rankAlbumCandidates', () => {
+  it.each(['后青春期的诗', '後青春期的詩'])(
+    '[spec: matching-1] ranks the album named %s ahead of an unrelated album',
+    (title) => {
+      const names = [
+        { value: '后青春期的诗', locale: 'zh-CN', primary: true },
+        { value: '後青春期的詩', locale: 'zh-TW', primary: false },
+      ] as const;
+      const albums: readonly AlbumCandidateSource[] = [
+        { id: 'other', title: '人生海海', releaseYear: 2008 },
+        { id: 'poetry', title: '后青春期的诗', names, releaseYear: 2008 },
+      ];
+
+      const ranked = rankAlbumCandidates({ title, year: 2008 }, albums);
+
+      expect(ranked.map(({ candidate }) => candidate.id)).toEqual(['poetry', 'other']);
+      expect(ranked[0]?.candidate.names).toEqual([{ value: '后青春期的诗', primary: true }, ...names]);
+      expect(ranked[0]?.matchedName).toEqual(names.find((name) => name.value === title));
+      expect(ranked[0]).toMatchObject({ yearMatched: true, typeMatched: true });
+      expect(ranked[1]?.matchedName).toBeUndefined();
+    },
+  );
+
+  it.each(['3面夏娃', '三面夏娃'])(
+    '[spec: matching-2] matches %s through the album title or a catalog name',
+    (title) => {
+      const albums: readonly AlbumCandidateSource[] = [
+        { id: 'eve', title: '3面夏娃', names: [{ value: '三面夏娃' }] },
+      ];
+
+      const [ranked] = rankAlbumCandidates({ title }, albums);
+
+      expect(ranked?.candidate.id).toBe('eve');
+      expect(ranked?.matchedName?.value).toBe(title);
+    },
+  );
+
+  it.each(['孙燕姿 同名专辑', '孫燕姿同名專輯'])(
+    '[spec: matching-4] matches %s without using artist credits to order albums',
+    (title) => {
+      const names = [{ value: '孙燕姿 同名专辑' }, { value: '孫燕姿同名專輯' }] as const;
+      const albums: readonly AlbumCandidateSource[] = [
+        { id: 'other', title: 'My Story' },
+        {
+          id: 'debut',
+          title: 'Yan Zi',
+          names,
+          artist: '孫燕姿',
+          artists: ['Stefanie Sun', '', ' '],
+          releaseYear: null,
+        },
+        { id: 'same-name', title: 'Yan Zi', names, artist: 'Another Artist' },
+      ];
+
+      const ranked = rankAlbumCandidates({ title, creator: 'Another Artist' }, albums);
+
+      expect(ranked.map(({ candidate }) => candidate.id)).toEqual(['debut', 'same-name', 'other']);
+      expect(ranked[0]?.matchedName).toEqual({ value: title });
+      expect(ranked[0]?.candidate.credits).toEqual(['孫燕姿', 'Stefanie Sun']);
+      expect(ranked[0]?.candidate.year).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ['後青春期的詩', '后青春期的诗'],
+    ['后青春期的诗 [Deluxe]', '后青春期的诗'],
+    ['后青春期的诗', '后青春期的诗 [Deluxe]'],
+    ['后青春期的诗: Deluxe', '后青春期的诗'],
+  ])('[spec: matching-4] does not match %s to %s', (title, catalogTitle) => {
+    const [ranked] = rankAlbumCandidates({ title }, [{ id: 'poetry', title: catalogTitle }]);
+
+    expect(ranked?.candidate.id).toBe('poetry');
+    expect(ranked?.matchedName).toBeUndefined();
+  });
+});

@@ -1,6 +1,6 @@
 {
   "name": "@tftt/airfin-core",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "Jellyfin Server API core of Airfin: routes, DTOs, playback state and media catalog for Cloudflare Workers hosts.",
   "license": "AGPL-3.0-only",
   "type": "module",
