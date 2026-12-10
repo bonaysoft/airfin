@@ -12,16 +12,33 @@ describe('TMDB through a host proxy', () => {
       cache: new MemoryCache(),
       fetchFn: async (input, init) => {
         calls.push({ url: String(input), headers: (init?.headers ?? {}) as Record<string, string> });
-        return Response.json({ results: [{ id: 27205 }] });
+        return Response.json({
+          results: [
+            { id: 27205, title: '盗梦空间', original_title: 'Inception', release_date: '2010-07-16' },
+            { id: 1, original_title: 'Another Film', release_date: '' },
+            { id: 2 },
+          ],
+        });
       },
     });
 
     expect(tmdb.isConfigured).toBe(true);
-    expect(await tmdb.searchMovie('Inception', 2010)).toBe(27205);
+    const expected = [
+      {
+        id: 27205,
+        names: [{ value: '盗梦空间', locale: 'zh-CN', primary: true }, { value: 'Inception' }],
+        year: 2010,
+        type: 'movie',
+      },
+      { id: 1, names: [{ value: 'Another Film' }], year: undefined, type: 'movie' },
+    ];
+    expect(await tmdb.searchMovie('Inception', 2010)).toEqual(expected);
+    expect(await tmdb.searchMovie('Inception', 2010)).toEqual(expected);
     expect(calls).toHaveLength(1);
     const url = new URL(calls[0]!.url);
     expect(`${url.origin}${url.pathname}`).toBe('https://tmdb-proxy.test/3/search/movie');
     expect(url.searchParams.get('query')).toBe('Inception');
+    expect(url.searchParams.get('year')).toBe('2010');
     expect(url.searchParams.has('api_key')).toBe(false);
     expect(calls[0]!.headers['Authorization']).toBeUndefined();
   });
@@ -29,7 +46,48 @@ describe('TMDB through a host proxy', () => {
   it('is not configured without a key or a base URL', async () => {
     const tmdb = new TmdbClient({ cache: new MemoryCache() });
     expect(tmdb.isConfigured).toBe(false);
-    expect(await tmdb.searchMovie('Inception')).toBeNull();
+    expect(await tmdb.searchMovie('Inception')).toEqual([]);
+    expect(await tmdb.searchSeries('Severance')).toEqual([]);
+  });
+
+  it('maps series names and the first air date from the TV search endpoint', async () => {
+    const calls: URL[] = [];
+    const tmdb = new TmdbClient({
+      baseUrl: 'https://tmdb-proxy.test/3',
+      language: 'en-US',
+      cache: new MemoryCache(),
+      fetchFn: async (input) => {
+        calls.push(new URL(String(input)));
+        return Response.json({
+          results: [
+            { id: 1, name: 'Alternate Name', original_name: 'Original Name', first_air_date: '2022-02-18' },
+            { id: 2 },
+          ],
+        });
+      },
+    });
+    expect(await tmdb.searchSeries('Original Name', 2022)).toEqual([
+      {
+        id: 1,
+        names: [{ value: 'Alternate Name', locale: 'en-US', primary: true }, { value: 'Original Name' }],
+        year: 2022,
+        type: 'series',
+      },
+    ]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.pathname).toBe('/3/search/tv');
+    expect(calls[0]!.searchParams.get('first_air_date_year')).toBe('2022');
+  });
+
+  it.each<[string, typeof fetch]>([
+    ['an unsuccessful HTTP response', async () => new Response(null, { status: 503 })],
+    ['a network error', async () => {
+      throw new TypeError('Network error');
+    }],
+  ])('returns no candidates after %s', async (_failure, fetchFn) => {
+    const tmdb = new TmdbClient({ apiKey: 'test-key', cache: new MemoryCache(), fetchFn });
+    expect(await tmdb.searchMovie('Inception')).toEqual([]);
+    expect(await tmdb.searchSeries('Severance')).toEqual([]);
   });
 });
 
@@ -39,7 +97,9 @@ describe('a library that spans several storages', () => {
       basePath: '/jellyfin',
       tmdbFetch: async (input) => {
         const path = new URL(String(input)).pathname;
-        if (path.endsWith('/search/movie')) return Response.json({ results: [{ id: 27205 }] });
+        if (path.endsWith('/search/movie')) {
+          return Response.json({ results: [{ id: 27205, title: 'Inception', release_date: '2010-07-16' }] });
+        }
         if (path.endsWith('/movie/27205')) return Response.json({ id: 27205, title: 'Inception' });
         return Response.json({});
       },
@@ -73,7 +133,9 @@ describe('a library that spans several storages', () => {
       basePath: '/jellyfin',
       tmdbFetch: async (input) => {
         const path = new URL(String(input)).pathname;
-        if (path.endsWith('/search/movie')) return Response.json({ results: [{ id: 329865 }] });
+        if (path.endsWith('/search/movie')) {
+          return Response.json({ results: [{ id: 329865, title: 'Arrival', release_date: '2016-09-01' }] });
+        }
         if (path.endsWith('/movie/329865')) return Response.json({ id: 329865, title: 'Arrival' });
         return Response.json({});
       },

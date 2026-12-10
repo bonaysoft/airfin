@@ -2,6 +2,7 @@ import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import type { JellyfinDatabase } from './db';
 import { generateId } from './ids';
 import { EXTERNAL_ID_PROVIDERS, liveItem, type ExternalId } from './items';
+import { rankCandidates } from './media/match';
 import {
   classifyFile,
   getExtension,
@@ -599,7 +600,11 @@ export class MediaCatalog {
         : { title: parsedPath.seriesTitle, year: parsedPath.seriesYear, tmdbId: parsedPath.tmdbId };
 
     let tmdbId = hint?.tmdbId ?? parsed.tmdbId;
-    if (!tmdbId) tmdbId = (await this.tmdb?.searchMovie(parsed.title, parsed.year)) ?? undefined;
+    if (!tmdbId && this.tmdb) {
+      const found = await this.tmdb.searchMovie(parsed.title, parsed.year);
+      const [top] = rankCandidates(parsed, found, { type: 'movie' });
+      if (top?.matchedName) tmdbId = top.candidate.id;
+    }
     const meta = tmdbId ? ((await this.tmdb?.getMovie(tmdbId)) ?? null) : null;
     const tmdbKey = tmdbId
       ? { provider: EXTERNAL_ID_PROVIDERS.tmdbMovie, externalId: String(tmdbId) }
@@ -703,8 +708,16 @@ export class MediaCatalog {
             s.details.originalTitle?.toLowerCase() === lower,
         ) ?? null;
     }
-    if (!series && !tmdbId) {
-      tmdbId = (await this.tmdb?.searchSeries(parsed.seriesTitle, parsed.seriesYear)) ?? undefined;
+    if (!series && !tmdbId && this.tmdb) {
+      const guess = {
+        title: parsed.seriesTitle,
+        year: parsed.seriesYear,
+        season: parsed.seasonNumber,
+        episode: parsed.episodeNumber,
+      };
+      const found = await this.tmdb.searchSeries(guess.title, guess.year);
+      const [top] = rankCandidates(guess, found, { type: 'series' });
+      if (top?.matchedName) tmdbId = top.candidate.id;
       if (tmdbId) series = await this.findByExternalId('Series', tmdbKey(tmdbId));
     }
     if (!series) {

@@ -55,6 +55,14 @@ export {
 export { readAlbumGuess, type MediaFolders } from './media/album-parser';
 export { readBookGuess, readIsbn } from './media/book-parser';
 export { TmdbClient, buildTmdbImageUrl } from './media/tmdb';
+export type { Guess } from './media/guess';
+export {
+  rankCandidates,
+  type Candidate,
+  type CandidateName,
+  type CandidateType,
+  type RankedCandidate,
+} from './media/match';
 export {
   BUILTIN_PLUGINS,
   PluginRegistry,

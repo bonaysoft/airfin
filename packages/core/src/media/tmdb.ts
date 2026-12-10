@@ -1,4 +1,6 @@
 import type { CacheStore } from '../cache';
+import type { Candidate, CandidateName } from './match';
+
 const TMDB_API_BASE = 'https://api.themoviedb.org/3';
 const TMDB_CACHE_TTL_SECONDS = 86_400; // 24 hours
 const TICKS_PER_MINUTE = 60 * 10_000_000;
@@ -151,15 +153,36 @@ export class TmdbClient {
     return data;
   }
 
-  public async searchMovie(query: string, year?: number): Promise<number | null> {
+  private toSearchCandidate(
+    id: number,
+    title: string | undefined,
+    originalTitle: string | undefined,
+    date: string | undefined,
+    type: 'movie' | 'series',
+  ): Candidate<number>[] {
+    if (!title && !originalTitle) return [];
+    const names: CandidateName[] = [];
+    if (title) names.push({ value: title, locale: this.language, primary: true });
+    if (originalTitle) names.push({ value: originalTitle });
+    const year = date?.match(/^\d{4}(?=-|$)/)?.[0];
+    return [{ id, names, year: year ? Number(year) : undefined, type }];
+  }
+
+  public async searchMovie(query: string, year?: number): Promise<Candidate<number>[]> {
     const params: Record<string, string> = {
       query,
       language: this.language,
       include_adult: 'false',
     };
     if (year) params['year'] = String(year);
-    const data = await this.request<{ results?: Array<{ id: number }> }>('/search/movie', params);
-    return data?.results?.[0]?.id ?? null;
+    const data = await this.request<{
+      results?: Array<{ id: number; title?: string; original_title?: string; release_date?: string }>;
+    }>('/search/movie', params).catch(() => null);
+    return (
+      data?.results?.flatMap(({ id, title, original_title, release_date }) =>
+        this.toSearchCandidate(id, title, original_title, release_date, 'movie'),
+      ) ?? []
+    );
   }
 
   public async getMovie(tmdbId: number): Promise<TmdbMovieMetadata | null> {
@@ -296,15 +319,21 @@ export class TmdbClient {
     };
   }
 
-  public async searchSeries(query: string, year?: number): Promise<number | null> {
+  public async searchSeries(query: string, year?: number): Promise<Candidate<number>[]> {
     const params: Record<string, string> = {
       query,
       language: this.language,
       include_adult: 'false',
     };
     if (year) params['first_air_date_year'] = String(year);
-    const data = await this.request<{ results?: Array<{ id: number }> }>('/search/tv', params);
-    return data?.results?.[0]?.id ?? null;
+    const data = await this.request<{
+      results?: Array<{ id: number; name?: string; original_name?: string; first_air_date?: string }>;
+    }>('/search/tv', params).catch(() => null);
+    return (
+      data?.results?.flatMap(({ id, name, original_name, first_air_date }) =>
+        this.toSearchCandidate(id, name, original_name, first_air_date, 'series'),
+      ) ?? []
+    );
   }
 
   public async getSeries(tmdbId: number): Promise<TmdbSeriesMetadata | null> {
