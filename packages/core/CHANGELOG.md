@@ -2,6 +2,10 @@
 
 Entries start here. What came before is in the git history.
 
+## 1.3.0
+
+- `rankAlbumCandidates` and `rankBookCandidates` project an album's or a book's own answer into `Candidate[]` and rank it with `rankCandidates`: an album by the names its catalog supplies, a book by its title and its localized title. A host ranks music and books with the same rule as films.
+
 ## 1.2.1
 
 - Names compare by their letters and digits only.
