@@ -37,7 +37,7 @@ describe('rankCandidates', () => {
     ]);
   });
 
-  it('[spec: matching-2] favors a localized name over an original name even with a year match', () => {
+  it('[spec: matching-2] favors a year match through an original name over a localized name', () => {
     const originalName = { value: 'Arrival' };
     const localizedName = { value: 'Arrival', locale: 'en-US' };
     const original: Candidate<number> = {
@@ -53,28 +53,74 @@ describe('rankCandidates', () => {
       type: 'movie',
     };
 
-    const ranked = rankCandidates({ title: 'Arrival', year: 2016 }, [original, localized]);
+    const ranked = rankCandidates({ title: 'Arrival', year: 2016 }, [localized, original]);
 
     expect(ranked).toEqual([
-      { candidate: localized, matchedName: localizedName, yearMatched: false, typeMatched: false },
       { candidate: original, matchedName: originalName, yearMatched: true, typeMatched: false },
+      { candidate: localized, matchedName: localizedName, yearMatched: false, typeMatched: false },
     ]);
   });
 
-  it('[spec: matching-2] gives primary and locale weight independently', () => {
+  it('[spec: matching-2] compares primary before locale when there is no year', () => {
     const alias = { value: 'Arrival' };
     const primary = { value: 'Arrival', primary: true };
-    const localized = { value: 'Arrival', locale: 'en-US', primary: true };
+    const localized = { value: 'Arrival', locale: 'en-US' };
+    const localizedPrimary = { ...localized, primary: true };
     const candidates: Candidate[] = [
       { id: 'alias', names: [alias], type: 'movie' },
-      { id: 'primary', names: [alias, primary], type: 'movie' },
-      { id: 'localized-primary', names: [alias, localized], type: 'movie' },
+      { id: 'localized', names: [alias, localized], type: 'movie' },
+      { id: 'primary', names: [alias, localized, primary], type: 'movie' },
+      { id: 'localized-primary', names: [alias, primary, localizedPrimary], type: 'movie' },
     ];
 
     const ranked = rankCandidates({ title: 'Arrival' }, candidates);
 
-    expect(ranked.map(({ matchedName }) => matchedName)).toEqual([localized, primary, alias]);
+    expect(ranked.map(({ matchedName }) => matchedName)).toEqual([
+      localizedPrimary, primary, localized, alias,
+    ]);
     expect(ranked.every(({ yearMatched }) => !yearMatched)).toBe(true);
+  });
+
+  it('[spec: matching-1] favors a same-name year match over a primary name from another year', () => {
+    const matchingName = { value: 'The Thing' };
+    const primaryName = { value: 'The Thing', primary: true };
+    const remake: Candidate = { id: 'remake', names: [primaryName], year: 2011, type: 'movie' };
+    const original: Candidate = { id: 'original', names: [matchingName], year: 1982, type: 'movie' };
+
+    const ranked = rankCandidates({ title: 'The Thing', year: 1982 }, [remake, original]);
+
+    expect(ranked).toEqual([
+      { candidate: original, matchedName: matchingName, yearMatched: true, typeMatched: false },
+      { candidate: remake, matchedName: primaryName, yearMatched: false, typeMatched: false },
+    ]);
+  });
+
+  it.each([
+    ['The.Zone of Interest', 'The Zone of Interest'],
+    ['The Zone of Interest', 'The.Zone of Interest'],
+    ['The．Zone　of　Interest', 'The Zone of Interest'],
+  ])('[spec: matching-4] matches %s to %s', (title, name) => {
+    const offeredName = { value: name };
+    const candidate: Candidate = { id: 'film', names: [offeredName], type: 'movie' };
+
+    const [ranked] = rankCandidates({ title }, [candidate]);
+
+    expect(ranked?.matchedName).toBe(offeredName);
+  });
+
+  it('[spec: matching-4] matches no name when the guess title contains no letters or digits', () => {
+    const candidates: Candidate[] = [
+      { id: 'punctuation', names: [{ value: '...' }], type: 'movie' },
+      { id: 'symbols', names: [{ value: '!? +　' }], type: 'movie' },
+      { id: 'empty', names: [{ value: '' }], type: 'movie' },
+      { id: 'named', names: [{ value: 'The Zone of Interest' }], type: 'movie' },
+    ];
+
+    const ranked = rankCandidates({ title: '...' }, candidates);
+
+    expect(ranked.map(({ matchedName }) => matchedName)).toEqual([
+      undefined, undefined, undefined, undefined,
+    ]);
   });
 
   it('[spec: matching-4] uses NFKC, case and whitespace while ignoring creator credits', () => {

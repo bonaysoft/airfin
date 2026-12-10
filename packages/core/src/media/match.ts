@@ -24,7 +24,14 @@ export interface RankedCandidate<Id = string> {
 }
 
 function normalizeName(value: string): string {
-  return value.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+  return value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{Nd}]/gu, '');
+}
+
+function compareNamePreference(a: CandidateName | undefined, b: CandidateName | undefined): number {
+  return (
+    Number(Boolean(b?.primary)) - Number(Boolean(a?.primary)) ||
+    Number(Boolean(b?.locale)) - Number(Boolean(a?.locale))
+  );
 }
 
 export function rankCandidates<Id>(
@@ -35,19 +42,15 @@ export function rankCandidates<Id>(
   const title = normalizeName(guess.title);
   const scored = candidates.map((candidate, index) => {
     let matchedName: CandidateName | undefined;
-    let nameWeight = 0;
     for (const name of candidate.names) {
-      if (normalizeName(name.value) !== title) continue;
-      const weight = 1 + (name.primary ? 1 : 0) + (name.locale ? 1 : 0);
-      if (weight > nameWeight) {
-        nameWeight = weight;
+      if (!title || normalizeName(name.value) !== title) continue;
+      if (!matchedName || compareNamePreference(name, matchedName) < 0) {
         matchedName = name;
       }
     }
 
     return {
       index,
-      nameWeight,
       ranked: {
         candidate,
         matchedName,
@@ -59,8 +62,9 @@ export function rankCandidates<Id>(
 
   scored.sort(
     (a, b) =>
-      b.nameWeight - a.nameWeight ||
+      Number(Boolean(b.ranked.matchedName)) - Number(Boolean(a.ranked.matchedName)) ||
       Number(b.ranked.yearMatched) - Number(a.ranked.yearMatched) ||
+      compareNamePreference(a.ranked.matchedName, b.ranked.matchedName) ||
       Number(b.ranked.typeMatched) - Number(a.ranked.typeMatched) ||
       a.index - b.index,
   );
