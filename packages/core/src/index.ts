@@ -52,6 +52,8 @@ export {
   parseVideoPath,
   subtitleOwnerOf,
 } from './media/parser';
+export { readAlbumGuess, type MediaFolders } from './media/album-parser';
+export { readBookGuess, readIsbn } from './media/book-parser';
 export { TmdbClient, buildTmdbImageUrl } from './media/tmdb';
 export {
   BUILTIN_PLUGINS,
