@@ -2,6 +2,11 @@
 
 Entries start here. What came before is in the git history.
 
+## 1.2.1
+
+- Names compare by their letters and digits only.
+- A match on the guess's year takes priority over which of a work's names matched.
+
 ## 1.2.0
 
 - Breaking for a `1.1` consumer: `TmdbClient.searchMovie` and `searchSeries` answer with a list of candidates, `Candidate<number>[]`, empty when the client is not configured or the request fails, where they used to answer with the first result's id. Breaking changes are measured against the last released version, and this package's only consumer is updated with it.
