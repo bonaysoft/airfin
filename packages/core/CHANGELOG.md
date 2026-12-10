@@ -1,0 +1,10 @@
+# Changelog
+
+Entries start here. What came before is in the git history.
+
+## 1.2.0
+
+- Breaking for a `1.1` consumer: `TmdbClient.searchMovie` and `searchSeries` answer with a list of candidates, `Candidate<number>[]`, empty when the client is not configured or the request fails, where they used to answer with the first result's id. Breaking changes are measured against the last released version, and this package's only consumer is updated with it.
+- `rankCandidates` and the `Candidate`, `CandidateName`, `CandidateType`, `RankedCandidate` and `Guess` types: one rule that orders candidates against a guess by name (a name with a locale or the primary mark weighs more), then by year, then by type, then by the order the catalog returned them.
+- A scanned film or episode takes a TMDB id only when a candidate's name matches the guess; otherwise it is filed from its path, instead of being given the first result's identity.
+- `readAlbumGuess`, `readBookGuess` and `readIsbn` read an album's or a book's guess from its path, as Airtrove's library scan did, so a scan of every catalogue reads its guess in one place.
