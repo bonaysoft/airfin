@@ -2,6 +2,10 @@
 
 Entries start here. What came before is in the git history.
 
+## 1.4.0
+
+- A name written in traditional Chinese characters is folded into simplified ones before two names are compared. A catalogue search already matches the two spellings, so without this the work it had found was dropped at the comparison. The table is OpenCC's `TSCharacters` at commit `5c764a5`, 3222 pairs, with the one pair it leaves out (`栢` to `柏`) taken from AirMeta. No other script is folded.
+
 ## 1.3.1
 
 - A match on the maker named in the guess takes priority over a year match.

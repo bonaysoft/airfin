@@ -183,6 +183,38 @@ describe('rankCandidates', () => {
   );
 
   it.each([
+    ['后青春期的诗', '後青春期的詩'],
+    ['後青春期的詩', '后青春期的诗'],
+    ['心太软', '心太軟'],
+    ['心太軟', '心太软'],
+    ['任贤齐', '任賢齊'],
+    ['張栢芝', '张柏芝'],
+  ])('[spec: matching-4] matches %s to %s across the two scripts', (title, name) => {
+    const offered = { value: name, primary: true };
+    const [ranked] = rankCandidates({ title, creator: null, year: null }, [
+      { id: 'other', names: [{ value: 'Something Else' }], type: 'album' },
+      { id: 'named', names: [offered], type: 'album' },
+    ]);
+
+    expect(ranked?.candidate.id).toBe('named');
+    expect(ranked?.matchedName).toBe(offered);
+  });
+
+  it('[spec: matching-4] matches F.I.R. and 飞儿乐团 through the catalogue names and punctuation', () => {
+    const songs: Candidate = {
+      id: 'fir',
+      names: [{ value: 'F.I.R.' }, { value: '飞儿乐团' }],
+      type: 'album',
+    };
+
+    for (const title of ['飞儿乐团', 'F.I.R', 'f i r']) {
+      const [ranked] = rankCandidates({ title }, [songs]);
+      expect(ranked?.candidate.id, title).toBe('fir');
+      expect(ranked?.matchedName, title).toBeDefined();
+    }
+  });
+
+  it.each([
     ['The.Zone of Interest', 'The Zone of Interest'],
     ['The Zone of Interest', 'The.Zone of Interest'],
     ['The．Zone　of　Interest', 'The Zone of Interest'],
@@ -214,7 +246,7 @@ describe('rankCandidates', () => {
     const guess: Guess = { title: '  ＡＢＣ\t传说  ', creator: 'The Director', year: null };
     const offeredName = { value: 'abc  传说' };
     const candidates: Candidate[] = [
-      { id: 'script', names: [{ value: 'ABC 傳說' }], type: 'movie' },
+      { id: 'japanese', names: [{ value: 'ABC 伝説' }], type: 'movie' },
       { id: 'suffix', names: [{ value: 'ABC 传说 [Remastered]' }], type: 'movie' },
       { id: 'creator', names: [{ value: 'Other Title' }], type: 'movie', credits: ['The Director'] },
       { id: 'offered', names: [offeredName], type: 'movie', credits: ['Another Director'] },
@@ -223,7 +255,7 @@ describe('rankCandidates', () => {
     const ranked = rankCandidates(guess, candidates);
 
     expect(ranked.map(({ candidate }) => candidate.id)).toEqual([
-      'offered', 'creator', 'script', 'suffix',
+      'offered', 'creator', 'japanese', 'suffix',
     ]);
     expect(ranked.map(({ matchedName }) => matchedName)).toEqual([
       offeredName, undefined, undefined, undefined,

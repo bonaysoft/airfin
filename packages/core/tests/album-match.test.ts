@@ -18,7 +18,7 @@ describe('rankAlbumCandidates', () => {
 
       expect(ranked.map(({ candidate }) => candidate.id)).toEqual(['poetry', 'other']);
       expect(ranked[0]?.candidate.names).toEqual([{ value: '后青春期的诗', primary: true }, ...names]);
-      expect(ranked[0]?.matchedName).toEqual(names.find((name) => name.value === title));
+      expect(ranked[0]?.matchedName).toEqual(names[0]);
       expect(ranked[0]).toMatchObject({ yearMatched: true, typeMatched: true });
       expect(ranked[1]?.matchedName).toBeUndefined();
     },
@@ -58,8 +58,8 @@ describe('rankAlbumCandidates', () => {
       const ranked = rankAlbumCandidates({ title, creator: 'Another Artist' }, albums);
 
       expect(ranked.map(({ candidate }) => candidate.id)).toEqual(['same-name', 'debut', 'other']);
-      expect(ranked[0]?.matchedName).toEqual({ value: title });
-      expect(ranked[1]?.matchedName).toEqual({ value: title });
+      expect(ranked[0]?.matchedName).toEqual(names[0]);
+      expect(ranked[1]?.matchedName).toEqual(names[0]);
       expect(ranked[1]?.candidate.credits).toEqual(['孫燕姿', 'Stefanie Sun']);
       expect(ranked[1]?.candidate.year).toBeUndefined();
       expect(ranked[2]?.matchedName).toBeUndefined();
@@ -84,7 +84,6 @@ describe('rankAlbumCandidates', () => {
   });
 
   it.each([
-    ['後青春期的詩', '后青春期的诗'],
     ['后青春期的诗 [Deluxe]', '后青春期的诗'],
     ['后青春期的诗', '后青春期的诗 [Deluxe]'],
     ['后青春期的诗: Deluxe', '后青春期的诗'],
