@@ -1,4 +1,5 @@
 import type { Guess } from './guess';
+import { toSimplified } from './han-simplified';
 
 export interface CandidateName {
   value: string;
@@ -25,7 +26,8 @@ export interface RankedCandidate<Id = string> {
 }
 
 function normalizeName(value: string): string {
-  return value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{Nd}]/gu, '');
+  const folded = toSimplified(value.normalize('NFKC').toLowerCase());
+  return folded.replace(/[^\p{L}\p{Nd}]/gu, '');
 }
 
 function compareNamePreference(a: CandidateName | undefined, b: CandidateName | undefined): number {
