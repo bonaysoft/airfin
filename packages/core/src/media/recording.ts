@@ -35,7 +35,7 @@ function credit(value: string) {
 }
 
 const VERSION =
-  /\b(?:live|remix|mix|edit|demo|acoustic|unplugged|instrumental|karaoke|cover|remaster(?:ed)?|alternate|re-recording|radio version|extended version)\b|现场|演唱会|翻唱|伴奏|混音|重录|纯音乐/iu;
+  /\b(?:live|remix|mix|edit|demo|acoustic|unplugged|instrumental|off[ -]?vocals?|backing[ -]track|karaoke|cover|remaster(?:ed)?|alternate|re[ -]?record(?:ing|ed)|radio version|extended version)\b|现场|演唱会|翻唱|伴奏|不插电|混音|重录|纯音乐/iu;
 
 function version(value: string): string {
   const text = toSimplified(value);

@@ -61,12 +61,13 @@ describe('selectRecording [spec: matching-8]', () => {
     expect(selectRecording({ ...tagged, ...change }, [identified])).toBeNull();
   });
 
-  it.each(['live at Taipei', 'Acoustic', 'remaster', 'demo', 'Radio Edit', 'remix', 'cover', 'instrumental', '現場版', '翻唱'])(
-    'does not accept an unmarked title for the %s performance',
-    (disambiguation) => {
-      expect(selectRecording(tagged, [{ ...identified, disambiguation }])).toBeNull();
-    },
-  );
+  it.each([
+    'live at Taipei', 'Acoustic', 'remaster', 'demo', 'Radio Edit', 'remix', 'cover', 'instrumental',
+    'off vocal', 'off-vocals', 'backing track', 'backing-track', '不插电', '不插電版', 're-recorded',
+    'rerecorded', 're-recording', '現場版', '翻唱',
+  ])('does not accept an unmarked title for the %s performance', (disambiguation) => {
+    expect(selectRecording(tagged, [{ ...identified, disambiguation }])).toBeNull();
+  });
 
   it('requires names with letters or digits, including guests named by an alias', () => {
     const empty = { ...input, title: '?!' };
