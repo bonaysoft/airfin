@@ -29,6 +29,7 @@ function matchesArtist(
   if (!others.length) return album.includes(lead) || credits.includes(lead);
   if (!positionMatched || others.includes('')) return false;
 
+  if (credits.length > 1 && others.some((guest) => !credits.slice(1).includes(guest))) return false;
   const primary = credits[0];
   return primary === lead || (album.includes(lead) && (!primary || album.includes(primary)));
 }
