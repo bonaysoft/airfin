@@ -76,6 +76,59 @@ describe('rankBookCandidates', () => {
     expect(ranked[1]?.matchedName).toEqual(alias);
   });
 
+  it('[spec: matching-2] respects a display title marked as an alias by the book catalog', () => {
+    const alias = { value: '沙丘', locale: 'zh', primary: false };
+    const ranked = rankBookCandidates({ title: '沙丘' }, [
+      { id: 'alias', title: '沙丘', names: [alias, { value: 'Dune', primary: true }] },
+      { id: 'primary', title: '沙丘' },
+    ]);
+    expect(ranked.map(({ candidate }) => candidate.id)).toEqual(['primary', 'alias']);
+    expect(ranked[1]?.matchedName).toEqual(alias);
+  });
+
+  it.each(['Dune - Frank Herbert - 1965', 'Frank Herbert - Dune - 1965'])(
+    '[spec: matching-6] matches title, author and trailing year in %s',
+    (name) => {
+      const [result] = rankBookCandidates(readBookGuess(`${name}.epub`, ''), [
+        { id: 'dune', title: 'Dune', authors: ['Frank Herbert'], firstPublishYear: 1965 },
+      ]);
+      expect(result).toMatchObject({ matchedName: { value: 'Dune' }, creditMatched: true, yearMatched: true });
+    },
+  );
+
+  it.each(['1984 - George Orwell (1949)', 'George Orwell - 1984 (1949)', 'George Orwell - 1984 - 1949'])(
+    '[spec: matching-6] matches the numeric title and distinct publication year in %s',
+    (name) => {
+      const [result] = rankBookCandidates(readBookGuess(name + '.epub', ''), [
+        { id: 'orwell', title: '1984', authors: ['George Orwell'], firstPublishYear: 1949 },
+      ]);
+      expect(result).toMatchObject({ matchedName: { value: '1984' }, creditMatched: true, yearMatched: true });
+    },
+  );
+
+  it('[spec: matching-6] reads a dashed year as a title only with the author on that same book', () => {
+    const guess = readBookGuess('George Orwell - 1984.epub', '');
+    const ranked = rankBookCandidates(guess, [
+      { id: 'title-only', title: '1984', authors: ['Someone Else'] },
+      { id: 'author-only', title: 'Animal Farm', authors: ['George Orwell'] },
+      { id: 'both', title: '1984', authors: ['George Orwell'], firstPublishYear: 1984 },
+    ]);
+    expect(ranked[0]).toMatchObject({
+      candidate: { id: 'both' }, matchedName: { value: '1984' }, creditMatched: true, yearMatched: false,
+    });
+    for (const result of ranked.slice(1)) {
+      expect(result.matchedName).toBeUndefined();
+      expect(result.creditMatched).toBe(false);
+    }
+  });
+
+  it('[spec: matching-3] keeps a dashed publication year when the book title matches directly', () => {
+    const [result] = rankBookCandidates(readBookGuess('Dune - 1965.epub', ''), [
+      { id: 'dune', title: 'Dune', firstPublishYear: 1965 },
+    ]);
+    expect(result).toMatchObject({ matchedName: { value: 'Dune' }, creditMatched: false, yearMatched: true });
+  });
+
   it('[spec: matching-6] requires both exact halves of an author-first book on the same candidate', () => {
     const guess = readBookGuess('Frank Herbert - Dune (1965).epub', '');
     const name = { value: 'Dune', locale: 'en' };
@@ -106,6 +159,11 @@ describe('rankBookCandidates', () => {
   });
 
   it.each([
+    ['George Orwell (1984).epub', '1984', 'George Orwell'],
+    ['George Orwell . 1984.epub', '1984', 'George Orwell'],
+    ['George Orwell -1984.epub', '1984', 'George Orwell'],
+    ['George Orwell by Jane Austen - 1984.epub', '1984', 'George Orwell'],
+    ['Audiobooks/Jane Austen/George Orwell - 1984/01.mp3', '1984', 'George Orwell'],
     ['Dune by Frank Herbert.epub', 'Frank Herbert', 'Dune'],
     ['Dune - Part One by Frank Herbert.epub', 'Frank Herbert', 'Dune - Part One'],
     ['The Three-Body Problem.epub', 'Body Problem', 'The Three'],

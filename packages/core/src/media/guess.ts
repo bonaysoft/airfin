@@ -5,6 +5,8 @@ export interface Guess {
   /** An attribution such as “by” or an author folder fixes which part is the creator. */
   creatorExplicit?: boolean;
   year?: number | null;
+  /** In a two-part book name, the dashed year could instead be the title after an author. */
+  yearMayBeTitle?: boolean;
   season?: number | null;
   episode?: number | null;
 }

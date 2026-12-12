@@ -24,6 +24,16 @@ describe('rankAlbumCandidates', () => {
     },
   );
 
+  it('[spec: matching-2] respects a display title marked as an alias by the album catalog', () => {
+    const alias = { value: '三面夏娃', locale: 'zh', primary: false };
+    const ranked = rankAlbumCandidates({ title: '三面夏娃' }, [
+      { id: 'alias', title: '三面夏娃', names: [alias, { value: '3面夏娃', primary: true }] },
+      { id: 'primary', title: '三面夏娃' },
+    ]);
+    expect(ranked.map(({ candidate }) => candidate.id)).toEqual(['primary', 'alias']);
+    expect(ranked[1]?.matchedName).toEqual(alias);
+  });
+
   it.each(['3面夏娃', '三面夏娃'])(
     '[spec: matching-2] matches %s through the album title or a catalog name',
     (title) => {

@@ -38,8 +38,9 @@ export function readNamedTitle(name: string): { title: string; year: number | nu
   const title = name
     .replace(BRACKETED, (whole) => {
       const text = whole.slice(1, -1).trim();
-      if (/^(?:1\d|20)\d{2}$/u.test(text)) {
-        year ??= Number(text);
+      const digits = text.normalize('NFKC');
+      if (/^(?:1\d|20)\d{2}$/u.test(digits)) {
+        year ??= Number(digits);
         return ' ';
       }
       return !text || RELEASE_NOTE.test(text) ? ' ' : whole;

@@ -28,17 +28,28 @@ export function readBookGuess(path: string, root: string, folders?: MediaFolders
   const pathFolders = audiobookFolders(path, root, folders);
   const name = pathFolders.at(-1) ?? getStem(fileNameOf(path));
   const named = readNamedTitle(name.replace(ISBN_TEXT, ' '));
-  const attributed = splitAttributed(named.title);
-  const pair = attributed ?? splitDashed(named.title);
+  // A bracketed year leaves the last component free to be a numeric title.
+  const suffix = named.year == null ? splitYearSuffix(named.title) : null;
+  const title = suffix?.title ?? named.title;
+  const attributed = splitAttributed(title);
+  const pair = attributed ?? splitDashed(title);
   const outer = pathFolders.at(-2);
   return {
-    title: pair ? pair[0] : named.title,
+    title: pair ? pair[0] : title,
     creator: pair ? pair[1] : outer ? readNamedTitle(outer).title || null : null,
     ...(attributed || (!pair && outer) ? { creatorExplicit: true } : {}),
-    year: named.year,
+    year: suffix?.year ?? named.year,
+    ...(suffix && !pair && !outer && splitDashed(named.title) ? { yearMayBeTitle: true } : {}),
     season: null,
     episode: null,
   };
+}
+
+function splitYearSuffix(name: string): { title: string; year: number } | null {
+  const match = name.match(/^(.+)\s+[-–—.]\s*([\d０-９]{4})$/u);
+  if (!match) return null;
+  const year = Number(match[2]!.normalize('NFKC'));
+  return year >= 1900 && year <= 2099 ? { title: match[1]!, year } : null;
 }
 
 function splitAttributed(name: string): [string, string] | null {

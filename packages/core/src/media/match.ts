@@ -39,6 +39,7 @@ function compareNamePreference(a: CandidateName | undefined, b: CandidateName | 
 }
 
 export function catalogNames(title: string, names?: readonly CandidateName[]): CandidateName[] {
+  if (names?.some((name) => name.value === title && name.primary === false)) return [...names];
   return [{ value: title, primary: true }, ...(names ?? [])];
 }
 
@@ -63,20 +64,23 @@ export function rankCandidates<Id>(
 ): RankedCandidate<Id>[] {
   const title = normalizeMatchName(guess.title);
   const creator = normalizeMatchName(guess.creator ?? '');
+  const reversedTitle = creator || (guess.yearMayBeTitle && guess.year != null ? String(guess.year) : '');
   const scored = candidates.map((candidate, index) => {
     let matchedName = matchingName(candidate.names, title);
     let creditMatched = matchesCredit(candidate.credits, creator);
+    let yearMatched = guess.year != null && guess.year === candidate.year;
     if (
       candidate.type === 'book' &&
       !guess.creatorExplicit &&
-      creator &&
+      reversedTitle &&
       !(matchedName && creditMatched) &&
       matchesCredit(candidate.credits, title)
     ) {
-      const reversed = matchingName(candidate.names, creator);
+      const reversed = matchingName(candidate.names, reversedTitle);
       if (reversed) {
         matchedName = reversed;
         creditMatched = true;
+        if (!creator) yearMatched = false;
       }
     }
 
@@ -86,7 +90,7 @@ export function rankCandidates<Id>(
         candidate,
         matchedName,
         creditMatched,
-        yearMatched: guess.year != null && guess.year === candidate.year,
+        yearMatched,
         typeMatched: options?.type === candidate.type,
       },
     };
