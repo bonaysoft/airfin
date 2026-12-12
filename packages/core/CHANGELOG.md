@@ -2,6 +2,10 @@
 
 Entries start here. What came before is in the git history.
 
+## 1.7.0
+
+- `selectRecording` identifies a song without an album. It returns one recording ID when the title, artist credits and duration agree within two seconds. A matching ISRC allows a missing duration. Conflicting codes, different performances and ties between recordings return `null`.
+
 ## 1.6.0
 
 - `matchTrackName` compares a file title with a track and its catalog aliases. A comma-separated lineup needs a confirmed lead artist and a matching track position. Featured guests need track evidence. Live, remix and other version labels stay part of the title, while a trailing remaster label may differ.
