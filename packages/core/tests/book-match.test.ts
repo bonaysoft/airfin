@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { rankBookCandidates, type BookCandidateSource } from '../src';
+import { readBookGuess, rankBookCandidates, type BookCandidateSource } from '../src';
 
 describe('rankBookCandidates', () => {
   it.each(['Dune', '沙丘'])(
@@ -63,5 +63,56 @@ describe('rankBookCandidates', () => {
     expect(ranked?.candidate.names).toEqual([{ value: 'Dune', primary: true }]);
     expect(ranked?.candidate.year).toBeUndefined();
     expect(ranked?.matchedName).toBeUndefined();
+  });
+
+  it('[spec: matching-2] uses catalog name preferences without promoting a localized alias', () => {
+    const alias = { value: '沙丘', locale: 'zh', primary: false };
+    const books = [
+      { id: 'alias', title: 'Dune', localizedTitle: '沙丘', names: [alias] },
+      { id: 'primary', title: '沙丘' },
+    ] as const;
+    const ranked = rankBookCandidates({ title: '沙丘' }, books);
+    expect(ranked.map(({ candidate }) => candidate.id)).toEqual(['primary', 'alias']);
+    expect(ranked[1]?.matchedName).toEqual(alias);
+  });
+
+  it('[spec: matching-6] requires both exact halves of an author-first book on the same candidate', () => {
+    const guess = readBookGuess('Frank Herbert - Dune (1965).epub', '');
+    const name = { value: 'Dune', locale: 'en' };
+    const books = [
+      { id: 'wrong-author', title: 'Dune', authors: ['Herbert'] },
+      { id: 'wrong-title', title: 'Dune Messiah', authors: ['Frank Herbert'] },
+      { id: 'direct', title: 'Frank Herbert', authors: ['Brian Herbert'] },
+      { id: 'right', title: '沙丘', names: [name], authors: ['弗兰克', 'Frank Herbert'], firstPublishYear: 1965 },
+    ];
+    const ranked = rankBookCandidates(guess, books);
+    expect(ranked.map(({ candidate, matchedName, creditMatched }) => [
+      candidate.id, matchedName?.value, creditMatched,
+    ])).toEqual([
+      ['right', 'Dune', true],
+      ['direct', 'Frank Herbert', false],
+      ['wrong-author', undefined, false],
+      ['wrong-title', undefined, false],
+    ]);
+    expect(ranked[0]).toMatchObject({ matchedName: name, yearMatched: true, typeMatched: true });
+  });
+
+  it('[spec: matching-6] keeps the direct match when both readings are supported', () => {
+    const [result] = rankBookCandidates(readBookGuess('Dune - Frank Herbert.epub', ''), [{
+      id: 'book', title: 'Dune', names: [{ value: 'Frank Herbert' }], authors: ['Frank Herbert', 'Dune'],
+    }]);
+    expect(result?.matchedName).toEqual({ value: 'Dune', primary: true });
+    expect(result?.creditMatched).toBe(true);
+  });
+
+  it.each([
+    ['Dune by Frank Herbert.epub', 'Frank Herbert', 'Dune'],
+    ['Dune - Part One by Frank Herbert.epub', 'Frank Herbert', 'Dune - Part One'],
+    ['The Three-Body Problem.epub', 'Body Problem', 'The Three'],
+    ['Audiobooks/Frank Herbert/Dune/01.mp3', 'Frank Herbert', 'Dune'],
+  ])('[spec: matching-4] does not reverse an unambiguous path %s', (path, title, author) => {
+    const [result] = rankBookCandidates(readBookGuess(path, ''), [{ id: 'wrong', title, authors: [author] }]);
+    expect(result?.matchedName).toBeUndefined();
+    expect(result?.creditMatched).toBe(false);
   });
 });

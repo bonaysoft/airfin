@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { rankAlbumCandidates, type AlbumCandidateSource } from '../src';
+import { normalizeMatchName, rankAlbumCandidates, type AlbumCandidateSource } from '../src';
 
 describe('rankAlbumCandidates', () => {
   it.each(['后青春期的诗', '後青春期的詩'])(
@@ -92,5 +92,11 @@ describe('rankAlbumCandidates', () => {
 
     expect(ranked?.candidate.id).toBe('poetry');
     expect(ranked?.matchedName).toBeUndefined();
+  });
+
+  it('[spec: matching-4] exposes the same equivalence to hosts without dropping edition words', () => {
+    expect(normalizeMatchName('  張栢芝 Ａ-Ｂ.Ｃ！  ')).toBe('张柏芝abc');
+    expect(normalizeMatchName(' [Deluxe] ')).toBe('deluxe');
+    expect(normalizeMatchName('!?')).toBe('');
   });
 });

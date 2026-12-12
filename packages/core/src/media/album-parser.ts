@@ -1,4 +1,5 @@
 import type { Guess } from './guess';
+import { normalizeMatchName } from './match';
 import { foldersBelow, readNamedTitle, splitDashed, stripLeadingDirectory } from './scan-path';
 
 /** Shelf paths relative to the scan root. */
@@ -22,25 +23,19 @@ export function readAlbumGuess(path: string, root: string, folders?: MediaFolder
   const none = { creator: null, year: null, season: null, episode: null };
   if (!album) return { ...none, title: '' };
   const named = readNamedTitle(album);
-  const dashed = splitDashed(named.title);
+  const prefix = named.title.match(/^((?:19|20)\d{2})\s*[-.]\s+(.+)$/u);
+  const unprefixed = prefix?.[2] ?? named.title;
   const artist = artistFolder ? readNamedTitle(artistFolder).title : null;
-  const split = dashed && (!artist || sameName(dashed[0], artist));
+  const pair = splitDashed(unprefixed);
+  const artistKey = normalizeMatchName(artist ?? '');
+  const split = pair && (!artist || (artistKey && normalizeMatchName(pair[0]) === artistKey));
+  const title = split ? pair[1] : unprefixed;
+  const suffix = title.match(/^(.+)\s+[-.]\s*((?:19|20)\d{2})$/u);
+  const year = prefix?.[1] ?? suffix?.[2];
   return {
     ...none,
-    title: split ? dashed[1] : named.title,
-    creator: split ? dashed[0] : artist || null,
-    year: named.year,
+    title: suffix?.[1] ?? title,
+    creator: split ? pair[0] : artist || null,
+    year: named.year ?? (year ? Number(year) : null),
   };
-}
-
-function sameName(a: string, b: string): boolean {
-  return normalize(a) === normalize(b);
-}
-
-function normalize(value: string): string {
-  return value
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
-    .replace(/[\p{P}\p{S}\s]+/gu, '');
 }

@@ -54,11 +54,12 @@ export {
 } from './media/parser';
 export { readAlbumGuess, type MediaFolders } from './media/album-parser';
 export { rankAlbumCandidates, type AlbumCandidateSource } from './media/album';
-export { readBookGuess, readIsbn } from './media/book-parser';
+export { audiobookGroupKey, readBookGuess, readIsbn } from './media/book-parser';
 export { rankBookCandidates, type BookCandidateSource } from './media/book';
 export { TmdbClient, buildTmdbImageUrl } from './media/tmdb';
 export type { Guess } from './media/guess';
 export {
+  normalizeMatchName,
   rankCandidates,
   type Candidate,
   type CandidateName,

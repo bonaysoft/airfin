@@ -1,5 +1,5 @@
 import type { Guess } from './guess';
-import { rankCandidates, type Candidate, type CandidateName, type RankedCandidate } from './match';
+import { catalogNames, rankCandidates, type Candidate, type CandidateName, type RankedCandidate } from './match';
 
 export interface AlbumCandidateSource {
   id: string;
@@ -17,7 +17,7 @@ export function rankAlbumCandidates(
 ): RankedCandidate<string>[] {
   const candidates = albums.map((album): Candidate => ({
     id: album.id,
-    names: [{ value: album.title, primary: true }, ...(album.names ?? [])],
+    names: catalogNames(album.title, album.names),
     year: album.releaseYear ?? undefined,
     type: 'album',
     credits: [album.artist, ...(album.artists ?? [])].filter(

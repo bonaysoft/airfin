@@ -2,6 +2,13 @@
 
 Entries start here. What came before is in the git history.
 
+## 1.5.0
+
+- `rankBookCandidates` accepts `names` with the same primary and locale preferences as albums. Existing callers can still pass `localizedTitle`. Hosts can compare titles and creator aliases with `normalizeMatchName`.
+- An author-first path such as `Frank Herbert - Dune.epub` matches only when the same book confirms both halves. `readBookGuess` marks an explicit author with `creatorExplicit` so a byline or an author folder keeps its meaning.
+- Numeric titles such as `1984` and `1989` survive year parsing, including years in full-width parentheses. Album paths recognize a repeated artist across simplified and traditional Chinese and keep edition labels.
+- `audiobookGroupKey` returns a chapter directory or `null` for a standalone file, using the same shelf settings as `readBookGuess`.
+
 ## 1.4.0
 
 - A name written in traditional Chinese characters is folded into simplified ones before two names are compared. A catalogue search already matches the two spellings, so without this the work it had found was dropped at the comparison. The table is OpenCC's `TSCharacters` at commit `5c764a5`, 3222 pairs, with the one pair it leaves out (`栢` to `柏`) taken from AirMeta. No other script is folded.
