@@ -150,6 +150,45 @@ describe('rankBookCandidates', () => {
     expect(ranked[0]).toMatchObject({ matchedName: name, yearMatched: true, typeMatched: true });
   });
 
+  it.each(['Dune - Frank Herbert', 'Frank Herbert - Dune'])(
+    '[spec: matching-6] takes the author folder as evidence for the order of %s',
+    (folder) => {
+      const guess = readBookGuess(`Audiobooks/Frank Herbert/${folder}/01.mp3`, '');
+      expect(guess).toMatchObject({ title: 'Dune', creator: 'Frank Herbert', creatorExplicit: true });
+      const [right, wrong] = rankBookCandidates(guess, [
+        { id: 'wrong', title: 'Frank Herbert', authors: ['Dune'] },
+        { id: 'right', title: 'Dune', authors: ['Frank Herbert'] },
+      ]);
+      expect(right).toMatchObject({
+        candidate: { id: 'right' }, matchedName: { value: 'Dune' }, creditMatched: true,
+      });
+      expect(wrong?.matchedName).toBeUndefined();
+      expect(wrong?.creditMatched).toBe(false);
+    },
+  );
+
+  it('[spec: matching-6] leaves a pair reversible under an unrelated folder', () => {
+    const guess = readBookGuess('Audiobooks/Classics/Frank Herbert - Dune/01.mp3', '');
+    expect(guess.creatorExplicit).toBeUndefined();
+    const [result] = rankBookCandidates(guess, [{ id: 'dune', title: 'Dune', authors: ['Frank Herbert'] }]);
+    expect(result).toMatchObject({ matchedName: { value: 'Dune' }, creditMatched: true });
+  });
+
+  it.each([
+    'Jane Austen - Pride and Prejudice',
+    'Pride and Prejudice - Jane Austen',
+    'Pride and Prejudice by Jane Austen',
+  ])('[spec: matching-6] reads an early publication year after %s', (name) => {
+    const guess = readBookGuess(`${name} - 1813.epub`, '');
+    expect(guess).toEqual(readBookGuess(`${name} (1813).epub`, ''));
+    const [result] = rankBookCandidates(guess, [
+      { id: 'austen', title: 'Pride and Prejudice', authors: ['Jane Austen'], firstPublishYear: 1813 },
+    ]);
+    expect(result).toMatchObject({
+      matchedName: { value: 'Pride and Prejudice' }, creditMatched: true, yearMatched: true,
+    });
+  });
+
   it('[spec: matching-6] keeps the direct match when both readings are supported', () => {
     const [result] = rankBookCandidates(readBookGuess('Dune - Frank Herbert.epub', ''), [{
       id: 'book', title: 'Dune', names: [{ value: 'Frank Herbert' }], authors: ['Frank Herbert', 'Dune'],

@@ -39,7 +39,7 @@ function compareNamePreference(a: CandidateName | undefined, b: CandidateName | 
 }
 
 export function catalogNames(title: string, names?: readonly CandidateName[]): CandidateName[] {
-  if (names?.some((name) => name.value === title && name.primary === false)) return [...names];
+  if (names?.some((name) => name.value === title && !name.primary)) return [...names];
   return [{ value: title, primary: true }, ...(names ?? [])];
 }
 

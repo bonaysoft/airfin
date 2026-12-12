@@ -1,5 +1,6 @@
 import type { MediaFolders } from './album-parser';
 import type { Guess } from './guess';
+import { normalizeMatchName } from './match';
 import { getExtension, getStem } from './parser';
 import { fileNameOf, foldersBelow, readNamedTitle, splitDashed, stripLeadingDirectory } from './scan-path';
 
@@ -28,20 +29,36 @@ export function readBookGuess(path: string, root: string, folders?: MediaFolders
   const pathFolders = audiobookFolders(path, root, folders);
   const name = pathFolders.at(-1) ?? getStem(fileNameOf(path));
   const named = readNamedTitle(name.replace(ISBN_TEXT, ' '));
-  // A bracketed year leaves the last component free to be a numeric title.
   const suffix = named.year == null ? splitYearSuffix(named.title) : null;
   const title = suffix?.title ?? named.title;
+  const fields = { year: suffix?.year ?? named.year, season: null, episode: null };
   const attributed = splitAttributed(title);
-  const pair = attributed ?? splitDashed(title);
-  const outer = pathFolders.at(-2);
+  if (attributed) return { ...fields, title: attributed[0], creator: attributed[1], creatorExplicit: true };
+
+  const outer = readNamedTitle(pathFolders.at(-2) ?? '').title || null;
+  const authorKey = normalizeMatchName(outer ?? '');
+  const pair = splitDashed(title);
+  if (pair) {
+    const [left, right] = pair;
+    if (authorKey && normalizeMatchName(right) === authorKey) {
+      return { ...fields, title: left, creator: right, creatorExplicit: true };
+    }
+    if (authorKey && normalizeMatchName(left) === authorKey) {
+      return { ...fields, title: right, creator: left, creatorExplicit: true };
+    }
+    return { ...fields, title: left, creator: right };
+  }
+
+  const numericPair = suffix && splitDashed(named.title);
+  if (numericPair && authorKey && normalizeMatchName(title) === authorKey) {
+    return { ...fields, title: numericPair[1], creator: title, creatorExplicit: true, year: null };
+  }
   return {
-    title: pair ? pair[0] : title,
-    creator: pair ? pair[1] : outer ? readNamedTitle(outer).title || null : null,
-    ...(attributed || (!pair && outer) ? { creatorExplicit: true } : {}),
-    year: suffix?.year ?? named.year,
-    ...(suffix && !pair && !outer && splitDashed(named.title) ? { yearMayBeTitle: true } : {}),
-    season: null,
-    episode: null,
+    ...fields,
+    title,
+    creator: outer,
+    ...(outer ? { creatorExplicit: true } : {}),
+    ...(numericPair && !outer ? { yearMayBeTitle: true } : {}),
   };
 }
 
@@ -49,7 +66,7 @@ function splitYearSuffix(name: string): { title: string; year: number } | null {
   const match = name.match(/^(.+)\s+[-–—.]\s*([\d０-９]{4})$/u);
   if (!match) return null;
   const year = Number(match[2]!.normalize('NFKC'));
-  return year >= 1900 && year <= 2099 ? { title: match[1]!, year } : null;
+  return year >= 1000 && year <= 2099 ? { title: match[1]!, year } : null;
 }
 
 function splitAttributed(name: string): [string, string] | null {
