@@ -136,6 +136,34 @@ describe('the catalog of items', () => {
     expect(files[0]!.remotePath).toBe('Movies/Inception (2010)/Inception.mkv');
   });
 
+  it('catalog-3: a standalone recording leaves the album track and album virtual', async () => {
+    const host = await createHost({ basePath: '/jellyfin' });
+    await host.addLibrary('lib-music', 'music');
+    const { catalog } = host;
+    const album = await catalog.findOrCreateItem(
+      { type: 'MusicAlbum', provider: 'musicbrainz-release-group', externalId: 'discovery' },
+      { libraryId: 'lib-music', card: { title: 'Discovery' } },
+    );
+    const card = { title: 'One More Time', details: { creators: ['Daft Punk'] } };
+    const trackKey = { type: 'Audio', provider: 'musicbrainz-track', externalId: 'track' } as const;
+    const track = await catalog.findOrCreateItem(trackKey, { parentId: album.id, card });
+    const key = { type: 'Audio', provider: 'musicbrainz-recording', externalId: 'recording' } as const;
+    const song = await catalog.findOrCreateItem(key, { libraryId: 'lib-music', card });
+    await catalog.addFile(song.id, stored('single', 'Music/One More Time.flac'));
+
+    expect(await catalog.findItem(key)).toMatchObject({ id: song.id, parentId: null, rootId: null });
+    expect(await catalog.findItem(trackKey)).toMatchObject({ id: track.id, parentId: album.id, addedAt: null });
+    expect((await catalog.getItem(album.id))?.addedAt).toBeNull();
+    const visible = await json(host, '/Items?Recursive=true&IncludeItemTypes=Audio,MusicAlbum');
+    expect(visible.Items).toMatchObject([{ Id: song.id, ProviderIds: { MusicBrainzRecording: 'recording' } }]);
+
+    await catalog.addFile(track.id, stored('track', 'Music/Discovery/01.flac'));
+    await catalog.removeFile('host-drive', { remoteId: 'single' });
+    expect((await catalog.findItem(key))?.addedAt).toBeNull();
+    expect(await catalog.findItem(trackKey)).toMatchObject({ parentId: album.id, addedAt: expect.any(Number) });
+    expect((await catalog.getItem(album.id))?.addedAt).toEqual(expect.any(Number));
+  });
+
   it('catalog-1: refuses an episode whose series is not filed', async () => {
     const host = await createHost({ basePath: '/jellyfin' });
     await expect(

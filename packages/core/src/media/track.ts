@@ -13,7 +13,7 @@ function trackName(value: string): string {
   return normalizeMatchName(trackText(value));
 }
 
-function splitFeature(value: string): { name: string; guest?: string } {
+export function splitFeature(value: string): { name: string; guest?: string } {
   const match = value.match(/^(.+?)(?:\s*[(\[]|\s+)(?:feat(?:uring)?|ft)(?:\.\s*|\s+)(.+?)[)\]]?$/iu);
   return match ? { name: match[1]!, guest: trackName(match[2]!) } : { name: value };
 }
