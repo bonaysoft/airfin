@@ -64,4 +64,25 @@ describe('readAlbumGuess [spec: matching-3]', () => {
     expect(readAlbumGuess('Library/Archive/Records/ＡＣ／ＤＣ/AC-DC - Album (1980)/Disc 2/01.flac', 'Library', folders))
       .toMatchObject({ title: 'Album', creator: 'AC-DC', year: 1980 });
   });
+
+  it.each([
+    ['Taylor Swift/1989', '1989', null],
+    ['Taylor Swift/1989 (2014)', '1989', 2014],
+    ['Taylor Swift/2014 - 1989', '1989', 2014],
+    ['Taylor Swift - 1989', '1989', null],
+    ['Taylor Swift - 1989 - 2014', '1989', 2014],
+    ['Taylor Swift/Taylor Swift - 1989 (2014)', '1989', 2014],
+    ['Taylor Swift/1989 [Deluxe] [FLAC]', '1989 [Deluxe]', null],
+  ])('keeps a numeric album title in %s', (folder, title, year) => {
+    expect(readAlbumGuess(`Music/${folder}/01.flac`, 'Music')).toMatchObject({ title, creator: 'Taylor Swift', year });
+  });
+
+  it('compares a repeated artist by the same rules as a credit and keeps edition words', () => {
+    expect(readAlbumGuess('Music/任贤齐/任賢齊 - 心太軟 (Deluxe)/01.flac', 'Music')).toMatchObject({
+      creator: '任賢齊', title: '心太軟 (Deluxe)',
+    });
+    expect(readAlbumGuess('Music/Queen/Queen (Live) - Hits/01.flac', 'Music')).toMatchObject({
+      creator: 'Queen', title: 'Queen (Live) - Hits',
+    });
+  });
 });

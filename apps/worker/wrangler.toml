@@ -35,5 +35,15 @@ enabled = true
 head_sampling_rate = 1
 invocation_logs = true
 
-# Cloudflare builds each branch as a Preview (`wrangler preview`), which needs this block; it may stay empty.
-[previews]
+[previews.vars]
+SERVER_NAME = "Airfin Preview"
+SERVER_ID = "airfin-preview"
+
+[[previews.d1_databases]]
+binding = "DB"
+database_name = "airfin-preview"
+database_id = "68478e42-5952-4866-a9ab-a23c8675cd94"
+
+[[previews.kv_namespaces]]
+binding = "KV"
+id = "7ab91a453d9f439f884d615c2fc35583"

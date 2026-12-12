@@ -1,9 +1,25 @@
 import { describe, expect, it } from 'vitest';
-import { rankCandidates, type Candidate, type Guess } from '../src';
+import { rankAlbumCandidates, rankBookCandidates, rankCandidates, type Candidate, type Guess } from '../src';
 import * as schema from '../src/schema';
 import { createHost } from './helpers/host';
 
 describe('rankCandidates', () => {
+  it.each([['books', rankBookCandidates], ['albums', rankAlbumCandidates]] as const)(
+    '[spec: matching-2] %s retain the catalog display name when its primary flag is omitted',
+    (_kind, rank) => {
+      const alias = { value: '沙丘', locale: 'zh' };
+      const names = [alias, { value: 'Dune', primary: true }];
+      const ranked = rank({ title: '沙丘' }, [
+        { id: 'alias', title: '沙丘', names },
+        { id: 'preferred', title: '沙丘' },
+      ]);
+
+      expect(ranked.map(({ candidate }) => candidate.id)).toEqual(['preferred', 'alias']);
+      expect(ranked[1]?.candidate.names).toEqual(names);
+      expect(ranked[1]?.matchedName).toEqual(alias);
+    },
+  );
+
   it('[spec: matching-1] orders by name, year, type and then the order from the catalog', () => {
     const guess = { title: 'The Thing', year: 1982 };
     const candidates: readonly Candidate[] = [

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readBookGuess, readIsbn, type MediaFolders } from '../src/index';
+import { audiobookGroupKey, readBookGuess, readIsbn, type MediaFolders } from '../src/index';
 
 describe('scanned books [spec: matching-3]', () => {
   it('reads an ebook from its file name and an audiobook from its folder', () => {
@@ -44,6 +44,17 @@ describe('scanned books [spec: matching-3]', () => {
     });
   });
 
+  it.each([
+    ['劉慈欣/刘慈欣 - 三体', '三体', '刘慈欣'],
+    ['刘慈欣/三体 - 劉慈欣', '三体', '劉慈欣'],
+    ['Dune/Dune by Frank Herbert', 'Dune', 'Frank Herbert'],
+    ['George Orwell/George Orwell - 1984', '1984', 'George Orwell'],
+  ])('resolves explicit authorship in %s', (path, title, creator) => {
+    expect(readBookGuess(`Audiobooks/${path}/01.mp3`, '')).toMatchObject({
+      title, creator, creatorExplicit: true, year: null,
+    });
+  });
+
   it('strips the longest configured book shelf first', () => {
     const folders: MediaFolders = { ebook: 'archive', audiobook: 'archive/recordings' };
     expect(readBookGuess('Library/Archive/Recordings/Dune/01.m4b', 'Library', folders)).toEqual({
@@ -60,5 +71,51 @@ describe('scanned books [spec: matching-3]', () => {
     expect(readIsbn('Books/Dune ISBN 0441013597.epub')).toBe('9780441013593');
     expect(readIsbn('Books/Dune 9780441013590.epub')).toBeNull();
     expect(readIsbn('Books/Dune 2008.epub')).toBeNull();
+  });
+
+  it.each([
+    ['Beowulf - １０００', 'Beowulf', null, 1000],
+    ['Beowulf - 0999', 'Beowulf', '0999', null],
+    ['Future - 2099', 'Future', null, 2099],
+    ['Future - 2100', 'Future', '2100', null],
+    ['1984 - George Orwell (1949)', '1984', 'George Orwell', 1949],
+    ['1984 - George Orwell', '1984', 'George Orwell', null],
+    ['George Orwell - 1984 (1949)', 'George Orwell', '1984', 1949],
+    ['1984 - George Orwell - 1949', '1984', 'George Orwell', 1949],
+    ['George Orwell - 1984 - 1949', 'George Orwell', '1984', 1949],
+    ['Dune - Frank Herbert - 1965', 'Dune', 'Frank Herbert', 1965],
+    ['Frank Herbert - Dune - 1965', 'Frank Herbert', 'Dune', 1965],
+    ['Dune - 1965', 'Dune', null, 1965],
+    ['Dune [Illustrated] . 1965', 'Dune [Illustrated]', null, 1965],
+    ['Dune by Frank Herbert - 1965', 'Dune', 'Frank Herbert', 1965],
+    ['三体 - 刘慈欣（２００８）', '三体', '刘慈欣', 2008],
+    ['三体 - 刘慈欣 - ２００８', '三体', '刘慈欣', 2008],
+    ['三体（2008） - 刘慈欣', '三体', '刘慈欣', 2008],
+    ['The Three-Body Problem', 'The Three-Body Problem', null, null],
+    ['Dune - Part One by Frank Herbert', 'Dune - Part One', 'Frank Herbert', null],
+  ])('separates title, attribution and year in %s', (name, title, creator, year) => {
+    expect(readBookGuess(`Books/${name}.epub`, 'Books')).toMatchObject({ title, creator, year });
+  });
+
+  it('keeps a two-part early year available as a possible title', () => {
+    expect(readBookGuess('Author - 1813.epub', '')).toMatchObject({
+      title: 'Author', creator: null, year: 1813, yearMayBeTitle: true,
+    });
+  });
+
+  it('groups chapters only below the shelf used to read the book', () => {
+    const folders = { ebook: 'Archive', audiobook: 'Archive/Audio' };
+    const shelf = '/Library/archive/audio';
+    expect(audiobookGroupKey(`${shelf}/Dune.m4b`, '/Library', folders)).toBeNull();
+    expect(readBookGuess(`${shelf}/Dune.m4b`, '/Library', folders).title).toBe('Dune');
+    expect(audiobookGroupKey('Audiobooks/Dune.m4b', '')).toBeNull();
+    expect(audiobookGroupKey('Shelf/Dune.mp3', 'Shelf')).toBeNull();
+    expect(audiobookGroupKey('Books/Frank Herbert/Dune.epub', 'Books')).toBeNull();
+    for (const chapter of ['01.mp3', '02.m4b']) {
+      const path = `${shelf}/Frank Herbert/Dune/${chapter}`;
+      expect(audiobookGroupKey(path, '/Library', folders)).toBe(`${shelf}/Frank Herbert/Dune`);
+      expect(readBookGuess(path, '/Library', folders)).toMatchObject({ title: 'Dune', creator: 'Frank Herbert' });
+    }
+    expect(audiobookGroupKey('Library\\有声书\\沙丘\\01.mp3', 'Library')).toBe('Library/有声书/沙丘');
   });
 });

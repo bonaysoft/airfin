@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { rankAlbumCandidates, type AlbumCandidateSource } from '../src';
+import { normalizeMatchName, rankAlbumCandidates, type AlbumCandidateSource } from '../src';
 
 describe('rankAlbumCandidates', () => {
   it.each(['后青春期的诗', '後青春期的詩'])(
@@ -23,6 +23,16 @@ describe('rankAlbumCandidates', () => {
       expect(ranked[1]?.matchedName).toBeUndefined();
     },
   );
+
+  it('[spec: matching-2] respects a display title marked as an alias by the album catalog', () => {
+    const alias = { value: '三面夏娃', locale: 'zh', primary: false };
+    const ranked = rankAlbumCandidates({ title: '三面夏娃' }, [
+      { id: 'alias', title: '三面夏娃', names: [alias, { value: '3面夏娃', primary: true }] },
+      { id: 'primary', title: '三面夏娃' },
+    ]);
+    expect(ranked.map(({ candidate }) => candidate.id)).toEqual(['primary', 'alias']);
+    expect(ranked[1]?.matchedName).toEqual(alias);
+  });
 
   it.each(['3面夏娃', '三面夏娃'])(
     '[spec: matching-2] matches %s through the album title or a catalog name',
@@ -92,5 +102,11 @@ describe('rankAlbumCandidates', () => {
 
     expect(ranked?.candidate.id).toBe('poetry');
     expect(ranked?.matchedName).toBeUndefined();
+  });
+
+  it('[spec: matching-4] exposes the same equivalence to hosts without dropping edition words', () => {
+    expect(normalizeMatchName('  張栢芝 Ａ-Ｂ.Ｃ！  ')).toBe('张柏芝abc');
+    expect(normalizeMatchName(' [Deluxe] ')).toBe('deluxe');
+    expect(normalizeMatchName('!?')).toBe('');
   });
 });

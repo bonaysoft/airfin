@@ -1,38 +1,72 @@
 import type { MediaFolders } from './album-parser';
 import type { Guess } from './guess';
+import { normalizeMatchName } from './match';
 import { getExtension, getStem } from './parser';
 import { fileNameOf, foldersBelow, readNamedTitle, splitDashed, stripLeadingDirectory } from './scan-path';
 
-const EBOOK_EXTENSIONS = new Set(['epub', 'pdf', 'mobi', 'azw3', 'azw', 'fb2', 'fbz', 'djvu', 'cbz']);
 const AUDIOBOOK_EXTENSIONS = new Set(['m4b', 'm4a', 'mp3', 'aac', 'ogg', 'oga', 'opus', 'flac', 'wav']);
 const BOOK_SHELF_FOLDER = /^(?:books?|ebooks?|audiobooks?|图书|电子书|有声书)$/iu;
 const ISBN_TEXT = /(?:isbn[\s:_-]*)?(?<!\d)(?:97[89][\s-]?)?\d(?:[\s-]?\d){8}[\s-]?[\dX](?![\dX])/giu;
 const ATTRIBUTED = /^(.+?)\s+by\s+((?:[A-Z][\p{L}.'-]*)(?:\s+[A-Z][\p{L}.'-]*)+|[\p{Script=Han}]{2,4})$/u;
 
-/** Read an ebook's guess from its file name or an audiobook's guess from its folders. */
-export function readBookGuess(path: string, root: string, folders?: MediaFolders | null): Guess {
+function audiobookFolders(path: string, root: string, folders?: MediaFolders | null): string[] {
+  if (!AUDIOBOOK_EXTENSIONS.has(getExtension(path))) return [];
   const pathFolders = foldersBelow(path, root);
   const stripped = stripLeadingDirectory(pathFolders, [folders?.ebook, folders?.audiobook]);
   if (!stripped && pathFolders[0] && BOOK_SHELF_FOLDER.test(pathFolders[0])) pathFolders.shift();
-  const fileName = fileNameOf(path);
-  const audiobook = scannedBookFormat(fileName) === 'audiobook';
-  const name = audiobook ? pathFolders.at(-1) || getStem(fileName) : getStem(fileName);
+  return pathFolders;
+}
+
+/** Return the slash-separated chapter directory, or null for a standalone file. */
+export function audiobookGroupKey(path: string, root: string, folders?: MediaFolders | null): string | null {
+  if (!audiobookFolders(path, root, folders).length) return null;
+  const normalized = path.replaceAll('\\', '/');
+  return normalized.slice(0, normalized.lastIndexOf('/'));
+}
+
+/** Read an ebook's guess from its file name or an audiobook's guess from its folders. */
+export function readBookGuess(path: string, root: string, folders?: MediaFolders | null): Guess {
+  const pathFolders = audiobookFolders(path, root, folders);
+  const name = pathFolders.at(-1) ?? getStem(fileNameOf(path));
   const named = readNamedTitle(name.replace(ISBN_TEXT, ' '));
-  const dashed = splitDashed(named.title) ?? splitAttributed(named.title);
-  const outer = audiobook ? pathFolders.at(-2) : undefined;
+  const suffix = named.year == null ? splitYearSuffix(named.title) : null;
+  const title = suffix?.title ?? named.title;
+  const fields = { year: suffix?.year ?? named.year, season: null, episode: null };
+  const attributed = splitAttributed(title);
+  if (attributed) return { ...fields, title: attributed[0], creator: attributed[1], creatorExplicit: true };
+
+  const outer = readNamedTitle(pathFolders.at(-2) ?? '').title || null;
+  const authorKey = normalizeMatchName(outer ?? '');
+  const pair = splitDashed(title);
+  if (pair) {
+    const [left, right] = pair;
+    if (authorKey && normalizeMatchName(right) === authorKey) {
+      return { ...fields, title: left, creator: right, creatorExplicit: true };
+    }
+    if (authorKey && normalizeMatchName(left) === authorKey) {
+      return { ...fields, title: right, creator: left, creatorExplicit: true };
+    }
+    return { ...fields, title: left, creator: right };
+  }
+
+  const numericPair = suffix && splitDashed(named.title);
+  if (numericPair && authorKey && normalizeMatchName(title) === authorKey) {
+    return { ...fields, title: numericPair[1], creator: title, creatorExplicit: true, year: null };
+  }
   return {
-    title: dashed ? dashed[0] : named.title,
-    creator: dashed ? dashed[1] : outer ? readNamedTitle(outer).title || null : null,
-    year: named.year,
-    season: null,
-    episode: null,
+    ...fields,
+    title,
+    creator: outer,
+    ...(outer ? { creatorExplicit: true } : {}),
+    ...(numericPair && !outer ? { yearMayBeTitle: true } : {}),
   };
 }
 
-function scannedBookFormat(fileName: string): 'ebook' | 'audiobook' | null {
-  const extension = getExtension(fileName);
-  if (EBOOK_EXTENSIONS.has(extension)) return 'ebook';
-  return AUDIOBOOK_EXTENSIONS.has(extension) ? 'audiobook' : null;
+function splitYearSuffix(name: string): { title: string; year: number } | null {
+  const match = name.match(/^(.+)\s+[-–—.]\s*([\d０-９]{4})$/u);
+  if (!match) return null;
+  const year = Number(match[2]!.normalize('NFKC'));
+  return year >= 1000 && year <= 2099 ? { title: match[1]!, year } : null;
 }
 
 function splitAttributed(name: string): [string, string] | null {

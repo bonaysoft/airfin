@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${WORKERS_CI:-}" != 1 || "${WORKERS_CI_BRANCH:?}" == master ]]; then
+  exit 0
+fi
+
+wrangler d1 migrations apply PREVIEW_DB --remote --config wrangler.preview-migrations.json
+mkdir -p ../../.wrangler/deploy
+printf '%s\n' '{"configPath":"../../apps/worker/wrangler.toml"}' > ../../.wrangler/deploy/config.json

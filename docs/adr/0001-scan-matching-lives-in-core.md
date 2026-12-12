@@ -10,15 +10,16 @@ Three ways out. Each host keeps its own matcher and the two drift further apart.
 
 ## Decision
 
-The third. `@tftt/airfin-core` holds the only implementation of both halves: turning a path into a `Guess` (`parseVideoPath`, `readAlbumGuess`, `readBookGuess`), and `rankCandidates`, which orders `Candidate[]` against a guess: whether a name matched, then whether a maker the guess names is credited, then whether the year matched, then which name matched (one marked primary, then one carrying a language), then the type, then the order the catalog returned. Two names are the same name when their letters and digits are, whatever their punctuation, spacing or case. [spec: matching-1] [spec: matching-2] Catalogs are injected (`MediaCatalog({ tmdb })`), core reads no directory, and TMDB is its only address. A name variant is data, not a rule: TMDB hands over a localized title and an original one, AirMeta hands over `names[]` with a locale and a primary flag, and core strips no words off a title and folds no script into another — except traditional Chinese into simplified, which the catalogue itself applies when it answers a search, so comparing without it would drop works the search had already found. [spec: matching-4]
+AirMeta supplies the names a work and its creators are known by in their respective `names[]` lists. Each entry can carry a locale and a primary flag. A catalog owns which spellings it can vouch for. TMDB, for example, supplies a localized title and an original one.
 
-A catalog's own quirks belong to that catalog, in front of the matcher. Airtrove's title variants and its alias table are not ported; AirMeta supplies the spellings, and every host gets the fix at once. Only the traditional-to-simplified fold came along, because it copies the catalogue rather than guessing for it. [spec: matching-2] [spec: matching-4]
+`@tftt/airfin-core` alone interprets paths, compares names and ranks candidates. It reads no directory and needs no catalog connection for these decisions. `normalizeMatchName` compares letters and digits across punctuation, spacing and case, folding traditional Chinese into simplified as the catalog does. Edition words remain part of a name. [spec: matching-3] [spec: matching-4]
+
+Airtrove fetches the catalog answer, projects work names into candidates and flattens creator names into `artists` or `authors`. It decides whether to file a result using the name and credit evidence core reports. [spec: matching-5] [spec: matching-6]
 
 ## Consequences
 
-- A host that scans fetches its own catalog and projects the answer into `Candidate`. It may read `credits` (an album's artists, a book's authors) to help its own user choose, and it can refuse a candidate whose name matched while the maker did not, since both are reported; the order itself is core's.
-- Only a name the catalog offers matches, so a scan nothing names is filed from its path instead of guessed at. A wrong identity costs a library owner more than a missing one. [spec: matching-5]
-- Core's `dependencies` is unchanged and matching stays pure: it is tested without a network, and a new catalog is one projection, not one ranking.
-- Adding a name variant for a catalog now means changing that catalog, not core, which is the price of the rule being the same everywhere.
+- Every host gets the same order from `rankCandidates`. A name match comes first, then a matching creator, year, primary flag, locale and type, with catalog order breaking ties. [spec: matching-1] [spec: matching-2]
+- A host can decline a name match when the creator differs. A scan that names no candidate keeps its path identity.
+- Adding a spelling requires evidence from the catalog. No host needs an alias table or its own matching rules.
 
 _Rule citations point at `spec/matching.md` scenarios: `spec/rules/` does not exist yet (#23)._

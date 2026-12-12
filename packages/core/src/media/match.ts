@@ -25,7 +25,8 @@ export interface RankedCandidate<Id = string> {
   typeMatched: boolean;
 }
 
-function normalizeName(value: string): string {
+/** Comparison key for titles and credits. An empty key matches nothing. */
+export function normalizeMatchName(value: string): string {
   const folded = toSimplified(value.normalize('NFKC').toLowerCase());
   return folded.replace(/[^\p{L}\p{Nd}]/gu, '');
 }
@@ -37,19 +38,49 @@ function compareNamePreference(a: CandidateName | undefined, b: CandidateName | 
   );
 }
 
+export function catalogNames(title: string, names?: readonly CandidateName[]): CandidateName[] {
+  if (names?.some((name) => name.value === title && !name.primary)) return [...names];
+  return [{ value: title, primary: true }, ...(names ?? [])];
+}
+
+function matchingName(names: CandidateName[], title: string): CandidateName | undefined {
+  if (!title) return;
+  let best: CandidateName | undefined;
+  for (const name of names) {
+    if (normalizeMatchName(name.value) !== title) continue;
+    if (!best || compareNamePreference(name, best) < 0) best = name;
+  }
+  return best;
+}
+
+function matchesCredit(credits: string[] | undefined, creator: string): boolean {
+  return !!creator && !!credits?.some((credit) => normalizeMatchName(credit) === creator);
+}
+
 export function rankCandidates<Id>(
   guess: Guess,
   candidates: readonly Candidate<Id>[],
   options?: { type?: CandidateType },
 ): RankedCandidate<Id>[] {
-  const title = normalizeName(guess.title);
-  const creator = normalizeName(guess.creator ?? '');
+  const title = normalizeMatchName(guess.title);
+  const creator = normalizeMatchName(guess.creator ?? '');
+  const reversedTitle = creator || (guess.yearMayBeTitle && guess.year != null ? String(guess.year) : '');
   const scored = candidates.map((candidate, index) => {
-    let matchedName: CandidateName | undefined;
-    for (const name of candidate.names) {
-      if (!title || normalizeName(name.value) !== title) continue;
-      if (!matchedName || compareNamePreference(name, matchedName) < 0) {
-        matchedName = name;
+    let matchedName = matchingName(candidate.names, title);
+    let creditMatched = matchesCredit(candidate.credits, creator);
+    let yearMatched = guess.year != null && guess.year === candidate.year;
+    if (
+      candidate.type === 'book' &&
+      !guess.creatorExplicit &&
+      reversedTitle &&
+      !(matchedName && creditMatched) &&
+      matchesCredit(candidate.credits, title)
+    ) {
+      const reversed = matchingName(candidate.names, reversedTitle);
+      if (reversed) {
+        matchedName = reversed;
+        creditMatched = true;
+        if (!creator) yearMatched = false;
       }
     }
 
@@ -58,9 +89,8 @@ export function rankCandidates<Id>(
       ranked: {
         candidate,
         matchedName,
-        creditMatched:
-          creator !== '' && (candidate.credits?.some((credit) => normalizeName(credit) === creator) ?? false),
-        yearMatched: guess.year != null && guess.year === candidate.year,
+        creditMatched,
+        yearMatched,
         typeMatched: options?.type === candidate.type,
       },
     };
