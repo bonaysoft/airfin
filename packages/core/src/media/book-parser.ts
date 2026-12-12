@@ -9,25 +9,40 @@ const BOOK_SHELF_FOLDER = /^(?:books?|ebooks?|audiobooks?|图书|电子书|有�
 const ISBN_TEXT = /(?:isbn[\s:_-]*)?(?<!\d)(?:97[89][\s-]?)?\d(?:[\s-]?\d){8}[\s-]?[\dX](?![\dX])/giu;
 const ATTRIBUTED = /^(.+?)\s+by\s+((?:[A-Z][\p{L}.'-]*)(?:\s+[A-Z][\p{L}.'-]*)+|[\p{Script=Han}]{2,4})$/u;
 
-function audiobookFolders(path: string, root: string, folders?: MediaFolders | null): string[] {
-  if (!AUDIOBOOK_EXTENSIONS.has(getExtension(path))) return [];
+function isChapter(stem: string): boolean {
+  const name = stem.normalize('NFKC').replace(ISBN_TEXT, '').trim();
+  return /^\d{1,3}(?:$|\s+[-–—]\s)/u.test(name)
+    || /^0\d{1,3}(?:$|[\s._–—-])/u.test(name)
+    || /^(?:chapter|ch|track|part|disc|disk|cd)[\s._-]*\d+(?:$|[\s._:–—-])/iu.test(name)
+    || /^第[\d零〇一二三四五六七八九十百千两]+[章节回集]/u.test(name);
+}
+
+function bookPath(path: string, root: string, folders?: MediaFolders | null) {
+  const stem = getStem(fileNameOf(path));
+  if (!AUDIOBOOK_EXTENSIONS.has(getExtension(path))) return { name: stem, groupKey: null };
+
   const pathFolders = foldersBelow(path, root);
   const stripped = stripLeadingDirectory(pathFolders, [folders?.ebook, folders?.audiobook]);
   if (!stripped && pathFolders[0] && BOOK_SHELF_FOLDER.test(pathFolders[0])) pathFolders.shift();
-  return pathFolders;
+
+  const parent = pathFolders.at(-1);
+  if (!parent || !isChapter(stem)) return { name: stem, authorFolder: parent, groupKey: null };
+  const normalized = path.replaceAll('\\', '/');
+  return {
+    name: parent,
+    authorFolder: pathFolders.at(-2),
+    groupKey: normalized.slice(0, normalized.lastIndexOf('/')),
+  };
 }
 
 /** Return the slash-separated chapter directory, or null for a standalone file. */
 export function audiobookGroupKey(path: string, root: string, folders?: MediaFolders | null): string | null {
-  if (!audiobookFolders(path, root, folders).length) return null;
-  const normalized = path.replaceAll('\\', '/');
-  return normalized.slice(0, normalized.lastIndexOf('/'));
+  return bookPath(path, root, folders).groupKey;
 }
 
-/** Read an ebook's guess from its file name or an audiobook's guess from its folders. */
+/** Read a book from its file name, or from the containing folder for numbered chapters. */
 export function readBookGuess(path: string, root: string, folders?: MediaFolders | null): Guess {
-  const pathFolders = audiobookFolders(path, root, folders);
-  const name = pathFolders.at(-1) ?? getStem(fileNameOf(path));
+  const { name, authorFolder, groupKey } = bookPath(path, root, folders);
   const named = readNamedTitle(name.replace(ISBN_TEXT, ' '));
   const suffix = named.year == null ? splitYearSuffix(named.title) : null;
   const title = suffix?.title ?? named.title;
@@ -35,7 +50,7 @@ export function readBookGuess(path: string, root: string, folders?: MediaFolders
   const attributed = splitAttributed(title);
   if (attributed) return { ...fields, title: attributed[0], creator: attributed[1], creatorExplicit: true };
 
-  const outer = readNamedTitle(pathFolders.at(-2) ?? '').title || null;
+  const outer = readNamedTitle(authorFolder ?? '').title || null;
   const authorKey = normalizeMatchName(outer ?? '');
   const pair = splitDashed(title);
   if (pair) {
@@ -46,6 +61,7 @@ export function readBookGuess(path: string, root: string, folders?: MediaFolders
     if (authorKey && normalizeMatchName(left) === authorKey) {
       return { ...fields, title: right, creator: left, creatorExplicit: true };
     }
+    if (outer && !groupKey) return { ...fields, title, creator: outer, creatorExplicit: true };
     return { ...fields, title: left, creator: right };
   }
 

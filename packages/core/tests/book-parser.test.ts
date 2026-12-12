@@ -103,6 +103,40 @@ describe('scanned books [spec: matching-3]', () => {
     });
   });
 
+  it.each([
+    ['George Orwell', '1984.m4b', '1984', null],
+    ['George Orwell', 'Animal Farm.m4b', 'Animal Farm', null],
+    ['George Orwell', 'George Orwell - 1984.mp3', '1984', null],
+    ['Frank Herbert', 'Dune.m4b', 'Dune', null],
+    ['Frank Herbert', 'Dune Messiah.m4b', 'Dune Messiah', null],
+    ['Frank Herbert', '978-0-441-01359-3 Dune (1965).mp3', 'Dune', 1965],
+    ['Frank Herbert', 'Chapterhouse Dune.flac', 'Chapterhouse Dune', null],
+    ['Frank Herbert', 'Dune Part 2.mp3', 'Dune Part 2', null],
+    ['刘慈欣', '三体 第一章.m4b', '三体 第一章', null],
+    ['Solomon Northup', '12 Years a Slave.mp3', '12 Years a Slave', null],
+    ['Arthur C. Clarke', '2001 - A Space Odyssey.m4b', '2001 - A Space Odyssey', null],
+  ])('keeps %s/%s separate from other books by the same author', (creator, file, title, year) => {
+    const path = `vault/Spoken/${creator}/${file}`;
+    const folders = { audiobook: 'Spoken' };
+    expect(readBookGuess(path, 'vault', folders)).toEqual({
+      title, creator, creatorExplicit: true, year, season: null, episode: null,
+    });
+    expect(audiobookGroupKey(path, 'vault', folders)).toBeNull();
+  });
+
+  it.each([
+    '01.mp3', '02.m4b', '003 - Arrakis.mp3', '04 Introduction.flac', 'Chapter 5 Arrakis.m4b',
+    '12.mp3', '0001.mp3', '13  — Arrakis.mp3', '9780441013593 Chapter 1.mp3', '第１２章.mp3',
+    'Ch. 06.mp3', 'Track_07.ogg', 'Part-8.aac', 'Disc 01 of 11.mp3', '第十章 沙丘.mp3',
+  ])('groups %s with the book named by its folder', (file) => {
+    const directory = 'Audiobooks/Frank Herbert/Dune';
+    const path = `${directory}/${file}`;
+    expect(audiobookGroupKey(path, '')).toBe(directory);
+    expect(readBookGuess(path, '')).toMatchObject({
+      title: 'Dune', creator: 'Frank Herbert', creatorExplicit: true, year: null,
+    });
+  });
+
   it('groups chapters only below the shelf used to read the book', () => {
     const folders = { ebook: 'Archive', audiobook: 'Archive/Audio' };
     const shelf = '/Library/archive/audio';
@@ -111,6 +145,7 @@ describe('scanned books [spec: matching-3]', () => {
     expect(audiobookGroupKey('Audiobooks/Dune.m4b', '')).toBeNull();
     expect(audiobookGroupKey('Shelf/Dune.mp3', 'Shelf')).toBeNull();
     expect(audiobookGroupKey('Books/Frank Herbert/Dune.epub', 'Books')).toBeNull();
+    expect(audiobookGroupKey('Books/Frank Herbert/01.epub', 'Books')).toBeNull();
     for (const chapter of ['01.mp3', '02.m4b']) {
       const path = `${shelf}/Frank Herbert/Dune/${chapter}`;
       expect(audiobookGroupKey(path, '/Library', folders)).toBe(`${shelf}/Frank Herbert/Dune`);

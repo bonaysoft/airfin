@@ -2,6 +2,10 @@
 
 Entries start here. What came before is in the git history.
 
+## 1.5.1
+
+- Standalone audiobooks in an author folder keep their own titles and have no chapter group. For example, `George Orwell/1984.m4b` and `George Orwell/Animal Farm.m4b` scan as two books by George Orwell. Numbered chapters such as `Dune/01.mp3` still share their book folder.
+
 ## 1.5.0
 
 - `rankBookCandidates` accepts `names` with the same primary and locale preferences as albums. Existing callers can still pass `localizedTitle`. Hosts can compare titles and creator aliases with `normalizeMatchName`.
