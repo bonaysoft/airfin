@@ -1,0 +1,10 @@
+{
+  "d1_databases": [
+    {
+      "binding": "PREVIEW_DB",
+      "database_name": "airfin-preview",
+      "database_id": "68478e42-5952-4866-a9ab-a23c8675cd94",
+      "migrations_dir": "drizzle"
+    }
+  ]
+}

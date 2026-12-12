@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "build": "pnpm run web:sync && pnpm run typecheck",
+    "build": "pnpm run web:sync && pnpm run typecheck && bash scripts/prepare-preview.sh",
     "deploy": "pnpm run db:migrate:remote && wrangler deploy",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
