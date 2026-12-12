@@ -53,6 +53,7 @@ export {
   subtitleOwnerOf,
 } from './media/parser';
 export { readAlbumGuess, type MediaFolders } from './media/album-parser';
+export { matchTrackName } from './media/track';
 export { rankAlbumCandidates, type AlbumCandidateSource } from './media/album';
 export { audiobookGroupKey, readBookGuess, readIsbn } from './media/book-parser';
 export { rankBookCandidates, type BookCandidateSource } from './media/book';
