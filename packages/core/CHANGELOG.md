@@ -2,6 +2,10 @@
 
 Entries start here. What came before is in the git history.
 
+## 1.6.0
+
+- `matchTrackName` compares a file title with a track and its catalog aliases. A comma-separated lineup needs a confirmed lead artist and a matching track position. Featured guests need track evidence. Live, remix and other version labels stay part of the title, while a trailing remaster label may differ.
+
 ## 1.5.1
 
 - Standalone audiobooks in an author folder keep their own titles and have no chapter group. For example, `George Orwell/1984.m4b` and `George Orwell/Animal Farm.m4b` scan as two books by George Orwell. Numbered chapters such as `Dune/01.mp3` still share their book folder.
