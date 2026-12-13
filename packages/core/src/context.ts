@@ -52,6 +52,9 @@ export interface JellyfinDeps {
   tmdb: TmdbClient;
   server: JellyfinServerInfo;
   fetchFn?: typeof fetch;
+  // The plugins the server runs, with the host's own defaults. Without it the built-in plugins
+  // run with theirs.
+  plugins?: PluginRegistry;
 }
 
 export interface JellyfinVariables extends JellyfinDeps {

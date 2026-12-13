@@ -7,7 +7,7 @@ import { MemoryCache } from '../../src/cache';
 import { MediaCatalog } from '../../src/catalog';
 import type { AuthAdapter, JellyfinUser } from '../../src/context';
 import { TmdbClient } from '../../src/media/tmdb';
-import { createDefaultPluginRegistry } from '../../src/plugins/registry';
+import { PluginRegistry, createDefaultPluginRegistry } from '../../src/plugins/registry';
 import * as liveTvSchema from '../../src/livetv/schema';
 import * as schema from '../../src/schema';
 import type { StorageProvider, StorageRegistry } from '../../src/storage';
@@ -89,6 +89,7 @@ export async function createHost(options: {
   tmdbFetch?: typeof fetch;
   accounts?: HostAccount[];
   liveTv?: boolean;
+  plugins?: (deps: { cache: MemoryCache }) => PluginRegistry;
 }) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec('PRAGMA foreign_keys = ON;');
@@ -105,6 +106,7 @@ export async function createHost(options: {
   const tmdb = new TmdbClient({ apiKey: 'tmdb-test-key', cache, fetchFn: tmdbFetch });
   const storage = createFakeStorage('host-drive');
   const auth = createFakeAuth(options.accounts ?? DEFAULT_ACCOUNTS);
+  const plugins = options.plugins?.({ cache });
 
   const app = createJellyfinApp({
     basePath: options.basePath,
@@ -116,6 +118,7 @@ export async function createHost(options: {
       cache,
       tmdb,
       server: { id: 'host-server-id', name: 'Host Jellyfin', language: 'zh-CN' },
+      plugins,
     }),
   });
   const catalog = new MediaCatalog(db, { tmdb, plugins: createDefaultPluginRegistry({ cache }) });

@@ -55,7 +55,10 @@ export function createJellyfinApp(options: CreateJellyfinAppOptions): Hono<Jelly
     c.set('tmdb', deps.tmdb);
     c.set('server', deps.server);
     c.set('fetchFn', deps.fetchFn);
-    c.set('plugins', createDefaultPluginRegistry({ cache: deps.cache, fetchFn: deps.fetchFn }));
+    c.set(
+      'plugins',
+      deps.plugins ?? createDefaultPluginRegistry({ cache: deps.cache, fetchFn: deps.fetchFn }),
+    );
     await next();
   });
 
