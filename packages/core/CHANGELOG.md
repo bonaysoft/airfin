@@ -2,6 +2,10 @@
 
 Entries start here. What came before is in the git history.
 
+## 1.8.0
+
+- A host can hand `createJellyfinApp` its own plugins through `plugins` in the dependencies it resolves, such as a `PluginRegistry` that installs and enables `intro-skipper` by default. Every plugin route answers from that registry, so `/MediaSegments/{itemId}` returns the intro and outro IntroDB holds although no plugin setting was saved. A host that passes none keeps the built-in registry and its defaults.
+
 ## 1.7.0
 
 - `selectRecording` identifies a song without an album. It returns one recording ID when the title, artist credits and duration agree within two seconds. A matching ISRC allows a missing duration. Conflicting codes, different performances and ties between recordings return `null`.
