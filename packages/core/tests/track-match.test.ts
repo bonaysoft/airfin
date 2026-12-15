@@ -10,6 +10,13 @@ describe('matchTrackName [spec: matching-7]', () => {
     ['Ｒ＆Ｂ [2004 Remastered]', 'R and B'],
     ['22', '22 (Remaster)'],
     ['Song - Part II', 'Song: Part II'],
+    ['Airbag (Remastered)', 'Airbag'],
+    ['Airbag - 2017 Remaster', 'Airbag'],
+    ['Airbag - Remastered 2011', 'Airbag'],
+    ['Airbag', 'Airbag - 2017 Remaster'],
+    ['Radiohead - Airbag - 2017 Remaster', 'Radiohead - Airbag'],
+    ['Song - Part II - 2017 Remaster', 'Song - Part II'],
+    ['Airbag - 2017 Remix', 'Airbag (2017 Remix)'],
   ])('matches the complete title %s without position evidence', (title, catalog) => {
     expect(matchTrackName({ title, positionMatched: false }, { title: catalog })).toBe(true);
   });
@@ -72,6 +79,53 @@ describe('matchTrackName [spec: matching-7]', () => {
     const input = { title: 'Jolin Tsai feat.周杰伦 - 布拉格广场', artists, positionMatched: false };
     expect(matchTrackName(input, { title: '布拉格廣場 (featuring 周杰倫)' })).toBe(true);
     expect(matchTrackName(input, { title: '布拉格廣場 (feat. 其他歌手)' })).toBe(false);
+  });
+
+  it.each([
+    ['No Church In The Wild (feat. Frank Ocean & The-Dream)', 'No Church in the Wild'],
+    ['Lift Off (feat. Beyoncé)', 'Lift Off'],
+    ['Lift Off [feat. Beyoncé]', 'Lift Off'],
+    ['Lift Off ft. Beyoncé', 'Lift Off'],
+    ['Lift Off featuring Beyoncé', 'Lift Off'],
+    ['Song - Part II (feat. Beyoncé)', 'Song - Part II'],
+  ])('uses the album position for %s when catalog credits are missing', (title, catalog) => {
+    expect(matchTrackName({ title, positionMatched: true }, { title: catalog })).toBe(true);
+    expect(matchTrackName({ title, positionMatched: false }, { title: catalog })).toBe(false);
+  });
+
+  it('confirms each guest in a featured lineup without a track number', () => {
+    const input = {
+      title: 'No Church In The Wild (feat. Frank Ocean & The-Dream)',
+      positionMatched: false,
+    };
+    const song = { title: 'No Church in the Wild', artists: ['JAY-Z', 'Kanye West', 'Frank Ocean'] };
+    expect(matchTrackName(input, { ...song, artists: [...song.artists, 'The-Dream'] })).toBe(true);
+    expect(matchTrackName(input, song)).toBe(false);
+  });
+
+  it('keeps distinct catalog titles when neither track confirms the featured credit', () => {
+    const songs = [
+      { title: 'Intro', artists: ['A'] },
+      { title: 'Intro (feat. X)', artists: ['A'] },
+    ];
+    expect(songs.filter((song) => matchTrackName({ title: 'Intro', positionMatched: false }, song))).toEqual([
+      songs[0],
+    ]);
+    expect(
+      songs.filter((song) => matchTrackName({ title: 'Intro (feat. X)', positionMatched: true }, song)),
+    ).toEqual([songs[1]]);
+  });
+
+  it.each([
+    ['Song - Part II', 'Song'],
+    ['Song - Part II - 2017 Remaster', 'Song'],
+    ['Song - Part II (feat. X)', 'Song'],
+    ['Airbag - Live', 'Airbag'],
+    ['Airbag - 2017 Remix', 'Airbag'],
+    ['Airbag - 2017 Remix', 'Airbag (2011 Remix)'],
+    ['Artist feat. X - Song', 'Artist'],
+  ])('keeps %s distinct from %s even at the right position', (title, catalog) => {
+    expect(matchTrackName({ title, positionMatched: true }, { title: catalog })).toBe(false);
   });
 
   it('keeps a remaster label independent of the guest', () => {
