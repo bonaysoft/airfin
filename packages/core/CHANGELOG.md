@@ -2,6 +2,10 @@
 
 Entries start here. What came before is in the git history.
 
+## 1.9.1
+
+- A scan reads each audio file's duration and tags (MP3 ID3v2 with Xing/Info or MPEG frames, FLAC STREAMINFO and Vorbis comments, M4A mvhd and ilst) through bounded byte ranges, so Jellyfin can tell when a track finished. Path metadata still takes precedence. A host passes an optional range-capable storage registry to the catalog, including for tracks filed through `addFile`; `backfillAudioRuntimes` fills the duration of tracks already catalogued, keeping their item IDs and playback history. Embedded front covers are served as the track's primary image.
+
 ## 1.9.0
 
 - A host can serve lyrics through `lyrics` in the dependencies it resolves. A `LyricsProvider` names the tracks it knows have no lyrics (`missing`) and reads a stored file's lyrics as LRC or plain text (`read`). Every other track reports `HasLyrics` and a `Lyric` media stream. `GET /Audio/{itemId}/Lyrics` returns Jellyfin's `LyricDto`: LRC as lines with `Start` in ticks, after its `[offset:]`, and plain text as untimed lines. A host that passes no provider reports no lyrics. `formatLyricDto` converts lyrics text on its own.
