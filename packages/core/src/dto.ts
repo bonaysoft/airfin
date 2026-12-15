@@ -1,5 +1,6 @@
 import type { JellyfinUser } from './context';
-import { FOLDER_TYPES, formatProviderIds, mediaTypeOf, type ExternalId } from './items';
+import { makeGenreId } from './ids';
+import { FOLDER_TYPES, formatProviderIds, genresOf, mediaTypeOf, type ExternalId } from './items';
 import { toJellyfinUserId } from './user-ids';
 import type {
   LibraryRow,
@@ -200,7 +201,7 @@ export function formatMediaSourceInfo(
   };
 }
 
-function imageTag(path: string): string {
+export function imageTag(path: string): string {
   return path.replace(/^.*\//, '').replace(/\.[^.]+$/, '') || 'image';
 }
 
@@ -216,6 +217,8 @@ export function formatBaseItemDto(options: {
   rootName?: string;
   // The artwork of its parent, which a track shows as its album cover.
   parentImagePath?: string;
+  // The genres of its parent, which a track without its own is listed under.
+  parentGenres?: string[];
   embeddedCoverTag?: string;
   externalIds?: ExternalId[];
   token?: string;
@@ -235,6 +238,8 @@ export function formatBaseItemDto(options: {
   const imageTags: Record<string, string> = {};
   if (primaryImage) imageTags['Primary'] = imageTag(primaryImage);
   else if (options.embeddedCoverTag) imageTags['Primary'] = options.embeddedCoverTag;
+
+  const genres = genresOf(item, options.parentGenres);
 
   const backdropImageTags: string[] = [];
   if (details.backdropPath) backdropImageTags.push(imageTag(details.backdropPath));
@@ -289,7 +294,8 @@ export function formatBaseItemDto(options: {
     IsFolder: isFolder,
     // Jellyfin's word for an item with no file, such as a missing episode.
     LocationType: item.addedAt === null ? 'Virtual' : 'FileSystem',
-    Genres: details.genres ?? [],
+    Genres: genres,
+    GenreItems: genres.map((name) => ({ Name: name, Id: makeGenreId(name) })),
     People: people,
     Studios: details.studios ?? [],
     ProviderIds: formatProviderIds(options.externalIds),

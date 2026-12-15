@@ -10,8 +10,9 @@ import {
   formatMediaSourceInfo,
   formatUserDto,
 } from '../dto';
-import { generateId } from '../ids';
+import { decodeGenreId, generateId } from '../ids';
 import { formatLyricDto } from '../lyrics';
+import { findGenreName, formatGenreDto, loadGenreCovers, loadGenres, MUSIC_GENRE_ITEM_TYPES } from '../genres';
 import { heldItem, liveItem, loadExternalIds, loadItemNames, loadNameOptions, lyricsOf, mediaTypeOf } from '../items';
 import { coverType, MAX_COVER_BYTES } from '../media/audio-reader';
 import { buildTmdbImageUrl } from '../media/tmdb';
@@ -34,7 +35,6 @@ import {
 import { liveTvChannels, liveTvPrograms, liveTvSources } from '../livetv/schema';
 import {
   type CustomListSummaryInfo,
-  decodeGenreId,
   decodePersonId,
   formatCustomListDto,
   loadCustomListSummaryMap,
@@ -1018,8 +1018,9 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
     const isFavoriteParam = (c.req.query('IsFavorite') || c.req.query('isFavorite') || '').toLowerCase();
 
     if (allGenresFilter.length > 0) {
+      const genresOfRow = await loadGenres(db, rows);
       rows = rows.filter((r) => {
-        const itemGenres = (r.details.genres ?? []).map((g) => g.toLowerCase());
+        const itemGenres = genresOfRow(r).map((g) => g.toLowerCase());
         return allGenresFilter.some((g) => itemGenres.includes(g));
       });
     }
@@ -1326,11 +1327,18 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
     // Check if itemId is a synthetic Genre or Person ID
     const decodedGenre = decodeGenreId(itemId);
     if (decodedGenre) {
+      const lowerName = decodedGenre.toLowerCase();
+      const musicName = await findGenreName(db, lowerName, MUSIC_GENRE_ITEM_TYPES);
+      const name = musicName ?? (await findGenreName(db, lowerName)) ?? decodedGenre;
+      const covers = await loadGenreCovers(db);
       return c.json({
-        Name: decodedGenre,
-        ServerId: c.get('server').id,
+        ...formatGenreDto({
+          name,
+          serverId: c.get('server').id,
+          type: musicName ? 'MusicGenre' : 'Genre',
+          coverPath: covers.get(lowerName),
+        }),
         Id: itemId,
-        Type: 'Genre',
       });
     }
     const decodedPerson = decodePersonId(itemId);
@@ -1944,6 +1952,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
       .where(and(eq(mediaItems.id, itemId), liveItem))
       .limit(1);
     let imagePath: string | null = null;
+    const genre = decodeGenreId(itemId);
     if (!item) {
       // Check if itemId is a Collection (BoxSet) or Playlist
       const [customList] = await db
@@ -1970,6 +1979,8 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
                 ? (summary?.backdropPath ?? summary?.posterPath ?? null)
                 : (summary?.posterPath ?? summary?.backdropPath ?? null);
         }
+      } else if (genre !== null) {
+        imagePath = imageType === 'primary' ? ((await loadGenreCovers(db)).get(genre.toLowerCase()) ?? null) : null;
       } else if (/^\d+$/.test(itemId)) {
         // Support Cast & Crew person avatar redirect via TMDB Person ID
         const tag = c.req.query('tag') || c.req.query('Tag') || '';
@@ -2079,6 +2090,15 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
       }
     }
 
+    return redirectToImage(c, imagePath, imageType, maxWidth);
+  };
+
+  const redirectToImage = (
+    c: Context<JellyfinEnv>,
+    imagePath: string | null,
+    imageType: string,
+    maxWidth: number,
+  ) => {
     if (!imagePath) {
       return c.json({ error: 'Image not available' }, 404);
     }
@@ -2102,6 +2122,17 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
 
   app.get('/items/:itemId/images/:imageType', handleImageRedirect);
   app.get('/items/:itemId/images/:imageType/:imageIndex', handleImageRedirect);
+
+  // [spec: music-8] A genre's cover, addressed by its name.
+  const handleGenreImage = async (c: Context<JellyfinEnv>) => {
+    const imageType = (c.req.param('imageType') || 'Primary').toLowerCase();
+    const maxWidth = Number(c.req.query('maxWidth') || c.req.query('width') || 0);
+    const lowerName = (c.req.param('name') ?? '').trim().toLowerCase();
+    const cover = imageType === 'primary' ? (await loadGenreCovers(c.get('db'))).get(lowerName) : undefined;
+    return redirectToImage(c, cover ?? null, imageType, maxWidth);
+  };
+  app.get('/genres/:name/images/:imageType', handleGenreImage);
+  app.get('/musicgenres/:name/images/:imageType', handleGenreImage);
 
   // =========================================================
   // PlaybackInfo, 302 Direct Stream & External Subtitles

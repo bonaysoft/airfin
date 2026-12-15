@@ -210,6 +210,58 @@ describe('a music client', () => {
   });
 });
 
+describe('music genres', () => {
+  it('music-8: lists the music genres with a cover and opens one to its albums and tracks', async () => {
+    const host = await createHost({ basePath: '/jellyfin' });
+    const { album, tracks } = await fileDiscovery(host);
+    const house = { Name: 'House', Type: 'MusicGenre', ImageTags: { Primary: 'front-500' }, BackdropImageTags: [] };
+
+    // MyGo Music's genres page, then a music library's genres as Jellyfin answers them.
+    const musicGenres = await json<ItemList>(
+      host,
+      `/MusicGenres?UserId=${USER}&Recursive=true&SortBy=SortName&ParentId=lib-music`,
+    );
+    expect(musicGenres.Items).toEqual([expect.objectContaining({ ...house, ChildCount: 4 })]);
+    const genreId = musicGenres.Items[0]!.Id;
+    expect((await json<ItemList>(host, `/Genres?ParentId=lib-music&UserId=${USER}`)).Items).toEqual([
+      expect.objectContaining({ ...house, Id: genreId }),
+    ]);
+    expect((await json<ItemList>(host, `/Genres?IncludeItemTypes=Audio&UserId=${USER}`)).Items).toEqual([
+      expect.objectContaining({ Id: genreId, Name: 'House', ChildCount: 3 }),
+    ]);
+    expect(await json<Item>(host, `/MusicGenres/House?UserId=${USER}`)).toMatchObject({ ...house, Id: genreId });
+    expect(await json<Item>(host, `/Users/${USER}/Items/${genreId}`)).toMatchObject({
+      Id: genreId,
+      Name: 'House',
+      ImageTags: house.ImageTags,
+    });
+
+    const songs = await json<ItemList>(
+      host,
+      `/Users/${USER}/Items?GenreIds=${genreId}&IncludeItemTypes=Audio&Recursive=true`,
+    );
+    expect(songs.Items.map((song) => song.Id).sort()).toEqual(tracks.map((track) => track.id).sort());
+    for (const song of songs.Items) {
+      expect(song).toMatchObject({ Genres: ['House'], GenreItems: [{ Name: 'House', Id: genreId }] });
+    }
+    const albums = await json<ItemList>(
+      host,
+      `/Users/${USER}/Items?GenreIds=${genreId}&IncludeItemTypes=MusicAlbum&Recursive=true`,
+    );
+    expect(albums.Items.map((item) => item.Id)).toEqual([album.id]);
+
+    for (const path of [
+      `/Items/${genreId}/Images/Primary?maxWidth=300`,
+      '/MusicGenres/House/Images/Primary',
+      '/Genres/House/Images/Primary',
+    ]) {
+      const res = await host.req(`/jellyfin${path}`, { redirect: 'manual' });
+      expect(res.status, path).toBe(302);
+      expect(res.headers.get('Location'), path).toBe(COVER);
+    }
+  });
+});
+
 describe('a playlist of tracks', () => {
   it('playlists-2: names each track as its album does', async () => {
     const host = await createHost({ basePath: '/jellyfin' });

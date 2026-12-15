@@ -4,7 +4,7 @@ import { requireJellyfinAuth } from '../auth';
 import { resolveTargetUserId, toJellyfinUserId } from '../user-ids';
 import type { JellyfinEnv } from '../context';
 import type { JellyfinDatabase } from '../db';
-import { generateId } from '../ids';
+import { decodeGenreId, generateId } from '../ids';
 import { syncAllLiveTv, syncLiveTvSource } from '../livetv/service';
 import {
   liveTvChannels,
@@ -13,7 +13,7 @@ import {
   type LiveTvChannelRow,
   type LiveTvProgramRow,
 } from '../livetv/schema';
-import { decodeGenreId, loadExtraFavorites } from './extras';
+import { loadExtraFavorites } from './extras';
 
 export const VIRTUAL_LIVETV_VIEW_ID = 'virtual-livetv';
 

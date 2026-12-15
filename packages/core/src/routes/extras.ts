@@ -5,7 +5,14 @@ import { resolveTargetUserId } from '../user-ids';
 import type { JellyfinEnv, JellyfinUser } from '../context';
 import type { JellyfinDatabase } from '../db';
 import { formatBaseItemDto } from '../dto';
-import { generateId } from '../ids';
+import { generateId, makeGenreId } from '../ids';
+import {
+  findGenreName,
+  formatGenreDto,
+  loadGenreCovers,
+  loadGenres,
+  MUSIC_GENRE_ITEM_TYPES,
+} from '../genres';
 import { EXTERNAL_ID_PROVIDERS, heldItem, liveItem, loadNameOptions, mediaTypeOf } from '../items';
 import {
   customListItems,
@@ -20,19 +27,6 @@ import {
   type ItemType,
   type MediaItemRow,
 } from '../schema';
-
-export function makeGenreId(name: string): string {
-  return `genre-${encodeURIComponent(name.trim().toLowerCase())}`;
-}
-
-export function decodeGenreId(id: string): string | null {
-  if (!id.startsWith('genre-')) return null;
-  try {
-    return decodeURIComponent(id.slice('genre-'.length));
-  } catch {
-    return null;
-  }
-}
 
 export function makePersonId(name: string): string {
   return `person-${encodeURIComponent(name.trim().toLowerCase())}`;
@@ -319,7 +313,8 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
   // 2. Genres, Persons, Suggestions & Movie Recommendations
   // =========================================================
 
-  app.get('/genres', requireJellyfinAuth, async (c) => {
+  // [spec: music-8] A music library's genres are music genres, as Jellyfin lists them.
+  const handleGenres = (music: boolean) => async (c: Context<JellyfinEnv>) => {
     const targetId = await resolveReqUserId(c);
     if (!targetId) return c.json({ error: 'Forbidden' }, 403);
     const db = c.get('db');
@@ -335,12 +330,13 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
       : permittedLibs;
     if (targetLibs.length === 0) return c.json({ Items: [], TotalRecordCount: 0, StartIndex: 0 });
 
-    const includeTypes = parseTypesCsv(
+    const requestedTypes = parseTypesCsv(
       c.req.query('IncludeItemTypes'),
       c.req.query('includeItemTypes'),
     );
+    const includeTypes = requestedTypes.length > 0 ? requestedTypes : music ? MUSIC_GENRE_ITEM_TYPES : [];
     const rows = await db
-      .select({ details: mediaItems.details })
+      .select({ id: mediaItems.id, type: mediaItems.type, parentId: mediaItems.parentId, details: mediaItems.details })
       .from(mediaItems)
       .where(
         and(
@@ -349,10 +345,11 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
           includeTypes.length > 0 ? inArray(mediaItems.type, includeTypes) : undefined,
         ),
       );
+    const genresOfRow = await loadGenres(db, rows);
 
     const genreCounts = new Map<string, number>();
     for (const r of rows) {
-      for (const g of r.details.genres ?? []) {
+      for (const g of genresOfRow(r)) {
         const trimmed = g.trim();
         if (trimmed) genreCounts.set(trimmed, (genreCounts.get(trimmed) ?? 0) + 1);
       }
@@ -367,19 +364,41 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
     const startIndex = Math.max(0, Number(c.req.query('StartIndex') || c.req.query('startIndex') || 0));
     const limit = Math.min(200, Math.max(1, Number(c.req.query('Limit') || c.req.query('limit') || 100)));
     const paged = sorted.slice(startIndex, startIndex + limit);
+    const [library] = parentId
+      ? await db.select({ collectionType: libraries.collectionType }).from(libraries).where(eq(libraries.id, parentId))
+      : [];
+    const type = music || library?.collectionType === 'music' ? 'MusicGenre' : 'Genre';
+    const covers = paged.length > 0 ? await loadGenreCovers(db) : new Map<string, string>();
 
     return c.json({
-      Items: paged.map(([name, count]) => ({
-        Name: name,
-        ServerId: serverId,
-        Id: makeGenreId(name),
-        Type: 'Genre',
-        ChildCount: count,
-      })),
+      Items: paged.map(([name, count]) =>
+        formatGenreDto({ name, serverId, type, coverPath: covers.get(name.toLowerCase()), childCount: count }),
+      ),
       TotalRecordCount: sorted.length,
       StartIndex: startIndex,
     });
-  });
+  };
+
+  const handleGenre = (music: boolean) => async (c: Context<JellyfinEnv>) => {
+    const db = c.get('db');
+    const lowerName = (c.req.param('name') ?? '').trim().toLowerCase();
+    const name = await findGenreName(db, lowerName, music ? MUSIC_GENRE_ITEM_TYPES : undefined);
+    if (!name) return c.json({ error: 'Genre not found' }, 404);
+    const covers = await loadGenreCovers(db);
+    return c.json(
+      formatGenreDto({
+        name,
+        serverId: c.get('server').id,
+        type: music ? 'MusicGenre' : 'Genre',
+        coverPath: covers.get(lowerName),
+      }),
+    );
+  };
+
+  app.get('/genres', requireJellyfinAuth, handleGenres(false));
+  app.get('/musicgenres', requireJellyfinAuth, handleGenres(true));
+  app.get('/genres/:name', requireJellyfinAuth, handleGenre(false));
+  app.get('/musicgenres/:name', requireJellyfinAuth, handleGenre(true));
 
   app.get('/persons', requireJellyfinAuth, async (c) => {
     const targetId = await resolveReqUserId(c);

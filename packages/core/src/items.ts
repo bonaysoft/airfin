@@ -62,6 +62,12 @@ export function mediaTypeOf(type: ItemType): 'Video' | 'Audio' | 'Book' | undefi
   return undefined;
 }
 
+// [spec: music-8] The genres an item is listed under: its own, or for a track without any, its album's.
+export function genresOf(item: Pick<MediaItemRow, 'type' | 'details'>, albumGenres: string[] | undefined): string[] {
+  const own = item.details.genres ?? [];
+  return own.length > 0 || item.type !== 'Audio' ? own : (albumGenres ?? []);
+}
+
 // D1 limits a statement to 100 bound parameters.
 const IN_CHUNK = 80;
 
@@ -102,6 +108,7 @@ export async function getExternalId(
 export interface ItemName {
   title: string;
   posterPath?: string;
+  genres?: string[];
 }
 
 // The title and artwork of the given items, for what a child shows of its parent and root.
@@ -116,7 +123,7 @@ export async function loadItemNames(
       .select({ id: mediaItems.id, title: mediaItems.title, details: mediaItems.details })
       .from(mediaItems)
       .where(inArray(mediaItems.id, ids.slice(start, start + IN_CHUNK)));
-    for (const row of rows) map.set(row.id, { title: row.title, posterPath: row.details.posterPath });
+    for (const row of rows) map.set(row.id, { title: row.title, posterPath: row.details.posterPath, genres: row.details.genres });
   }
   return map;
 }
@@ -140,6 +147,7 @@ export async function loadNameOptions(
     parentName?: string;
     rootName?: string;
     parentImagePath?: string;
+    parentGenres?: string[];
     embeddedCoverTag?: string;
     hasLyrics?: boolean;
   }
@@ -169,6 +177,7 @@ export async function loadNameOptions(
       parentName: parent?.title,
       rootName: item.rootId ? names.get(item.rootId)?.title : undefined,
       parentImagePath: item.type === 'Audio' ? parent?.posterPath : undefined,
+      parentGenres: item.type === 'Audio' ? parent?.genres : undefined,
       ...(item.type === 'Audio' ? { hasLyrics: hasLyrics(item.id), embeddedCoverTag: coverTags.get(item.id) } : {}),
     };
   };
