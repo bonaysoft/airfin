@@ -63,7 +63,8 @@ it('scans and plays the preview music library [spec: preview-music/scan-and-play
       const title = track.name.split('.')[0];
       const item = tracks.find((candidate) => candidate.Name === title);
       expect(item).toMatchObject({ Artists: ['Airfin Fixture'], Album: 'Preview Signals' });
-      expect(item!.RunTimeTicks / 10_000_000).toBeCloseTo(index + 2, 1);
+      // A duration counted in MP3 frames includes the encoder's delay and padding.
+      expect(Math.abs(item!.RunTimeTicks / 10_000_000 - (index + 2))).toBeLessThan(0.1);
       const stream = await req(`/Audio/${item!.Id}/stream`, { headers: { ...headers, Range: 'bytes=0-31' } });
       expect(stream.status).toBe(206);
       expect(stream.headers.get('Content-Range')).toBe(`bytes 0-31/${track.size}`);
