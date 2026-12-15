@@ -210,6 +210,37 @@ describe('a music client', () => {
   });
 });
 
+describe('a playlist of tracks', () => {
+  it('playlists-2: names each track as its album does', async () => {
+    const host = await createHost({ basePath: '/jellyfin' });
+    const { artist, album, tracks } = await fileDiscovery(host);
+    const { Id } = await json<{ Id: string }>(
+      host,
+      `/Playlists?Name=Mix&MediaType=Audio&UserId=${USER}&Ids=${tracks.map((t) => t.id).join(',')}`,
+      { method: 'POST' },
+    );
+
+    const fromAlbum = await json<ItemList>(host, `/Users/${USER}/Items?ParentId=${album.id}`);
+    const playlist = await json<ItemList>(host, `/Playlists/${Id}/Items?UserId=${USER}`);
+    expect(playlist.Items).toHaveLength(3);
+    for (const item of playlist.Items) {
+      const named = {
+        Album: 'Discovery',
+        AlbumId: album.id,
+        AlbumArtist: 'Daft Punk',
+        AlbumArtists: [{ Name: 'Daft Punk', Id: artist.id }],
+        ArtistItems: [{ Name: 'Daft Punk', Id: artist.id }],
+        AlbumPrimaryImageTag: expect.any(String),
+      };
+      expect(item).toMatchObject(named);
+      expect(fromAlbum.Items.find((i) => i.Id === item.Id)).toMatchObject({
+        ...named,
+        AlbumPrimaryImageTag: item['AlbumPrimaryImageTag'],
+      });
+    }
+  });
+});
+
 describe('lyrics', () => {
   type Track = Awaited<ReturnType<typeof fileDiscovery>>['tracks'][number];
   const SYNCED = '[ti:One More Time]\n[00:01.50]One more time\n[00:04.00][00:08.25]We\'re gonna celebrate';

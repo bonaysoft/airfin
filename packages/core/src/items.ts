@@ -1,6 +1,7 @@
 import { and, inArray, isNotNull, isNull } from 'drizzle-orm';
 import type { JellyfinDatabase } from './db';
-import { mediaItemExternalIds, mediaItems, type ItemType } from './schema';
+import type { LyricsProvider } from './lyrics';
+import { mediaFiles, mediaItemExternalIds, mediaItems, type ItemType, type MediaItemRow } from './schema';
 
 // An item that is not a tombstone.
 export const liveItem = isNull(mediaItems.deletedAt);
@@ -119,3 +120,67 @@ export async function loadItemNames(
   }
   return map;
 }
+
+function chunks<T>(values: T[]): T[][] {
+  const result: T[][] = [];
+  for (let start = 0; start < values.length; start += IN_CHUNK) result.push(values.slice(start, start + IN_CHUNK));
+  return result;
+}
+
+const NAMED_TYPES: ReadonlySet<ItemType> = new Set(['Audio', 'MusicAlbum', 'Season', 'Episode']);
+
+// What a list response shows of each row's parent and root: their titles, the album's cover
+// for a track, and whether a track has lyrics.
+export async function loadNameOptions(
+  db: JellyfinDatabase,
+  rows: MediaItemRow[],
+  lyrics: LyricsProvider | undefined,
+): Promise<
+  (item: MediaItemRow) => {
+    parentName?: string;
+    rootName?: string;
+    parentImagePath?: string;
+    embeddedCoverTag?: string;
+    hasLyrics?: boolean;
+  }
+> {
+  const named = rows.filter((r) => NAMED_TYPES.has(r.type));
+  const names = await loadItemNames(
+    db,
+    named.flatMap((r) => [r.parentId, r.rootId]),
+  );
+  const audio = rows.filter((row) => row.type === 'Audio');
+  const coverTags = new Map<string, string>();
+  for (const chunk of chunks(audio.filter((row) => !row.details.posterPath).map((row) => row.id))) {
+    const files = await db.select({
+      id: mediaFiles.id, itemId: mediaFiles.itemId, mediaInfo: mediaFiles.mediaInfo, updatedAt: mediaFiles.updatedAt,
+    }).from(mediaFiles).where(and(inArray(mediaFiles.itemId, chunk), isNull(mediaFiles.deletedAt)));
+    for (const file of files) {
+      if (file.mediaInfo?.embeddedCover && !coverTags.has(file.itemId)) {
+        coverTags.set(file.itemId, `${file.id}-${file.updatedAt}`);
+      }
+    }
+  }
+  const hasLyrics = await lyricsOf(lyrics, audio.map((row) => row.id));
+  return (item) => {
+    if (!NAMED_TYPES.has(item.type)) return {};
+    const parent = item.parentId ? names.get(item.parentId) : undefined;
+    return {
+      parentName: parent?.title,
+      rootName: item.rootId ? names.get(item.rootId)?.title : undefined,
+      parentImagePath: item.type === 'Audio' ? parent?.posterPath : undefined,
+      ...(item.type === 'Audio' ? { hasLyrics: hasLyrics(item.id), embeddedCoverTag: coverTags.get(item.id) } : {}),
+    };
+  };
+}
+
+// Whether each track has lyrics: every one the host does not know to have none.
+export async function lyricsOf(
+  lyrics: LyricsProvider | undefined,
+  itemIds: string[],
+): Promise<(itemId: string) => boolean> {
+  if (!lyrics) return () => false;
+  const missing = itemIds.length > 0 ? await lyrics.missing(itemIds) : new Set<string>();
+  return (itemId) => !missing.has(itemId);
+}
+

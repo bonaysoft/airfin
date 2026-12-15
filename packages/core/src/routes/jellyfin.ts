@@ -11,8 +11,8 @@ import {
   formatUserDto,
 } from '../dto';
 import { generateId } from '../ids';
-import { formatLyricDto, type LyricsProvider } from '../lyrics';
-import { heldItem, liveItem, loadExternalIds, loadItemNames, mediaTypeOf } from '../items';
+import { formatLyricDto } from '../lyrics';
+import { heldItem, liveItem, loadExternalIds, loadItemNames, loadNameOptions, lyricsOf, mediaTypeOf } from '../items';
 import { coverType, MAX_COVER_BYTES } from '../media/audio-reader';
 import { buildTmdbImageUrl } from '../media/tmdb';
 import { renderPluginSvg } from '../plugins/artwork';
@@ -144,8 +144,6 @@ const LATEST_TYPES: Record<CollectionType, ItemType[]> = {
   books: ['Book', 'AudioBook'],
 };
 
-const NAMED_TYPES: ReadonlySet<ItemType> = new Set(['Audio', 'MusicAlbum', 'Season', 'Episode']);
-
 function parseMediaTypes(c: Context<JellyfinEnv>): Set<string> {
   return new Set(
     (c.req.query('MediaTypes') || c.req.query('mediaTypes') || '')
@@ -167,62 +165,6 @@ function parseIdList(c: Context<JellyfinEnv>, name: string): string[] {
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
-}
-
-// What a list response shows of each row's parent and root: their titles, and the album's
-// cover for a track.
-// The names of each item's parent and root, and whether a track has lyrics.
-async function loadNameOptions(
-  db: JellyfinDatabase,
-  rows: MediaItemRow[],
-  lyrics: LyricsProvider | undefined,
-): Promise<
-  (item: MediaItemRow) => {
-    parentName?: string;
-    rootName?: string;
-    parentImagePath?: string;
-    embeddedCoverTag?: string;
-    hasLyrics?: boolean;
-  }
-> {
-  const named = rows.filter((r) => NAMED_TYPES.has(r.type));
-  const names = await loadItemNames(
-    db,
-    named.flatMap((r) => [r.parentId, r.rootId]),
-  );
-  const audio = rows.filter((row) => row.type === 'Audio');
-  const coverTags = new Map<string, string>();
-  for (const chunk of chunkArray(audio.filter((row) => !row.details.posterPath).map((row) => row.id), D1_IN_CHUNK_SIZE)) {
-    const files = await db.select({
-      id: mediaFiles.id, itemId: mediaFiles.itemId, mediaInfo: mediaFiles.mediaInfo, updatedAt: mediaFiles.updatedAt,
-    }).from(mediaFiles).where(and(inArray(mediaFiles.itemId, chunk), isNull(mediaFiles.deletedAt)));
-    for (const file of files) {
-      if (file.mediaInfo?.embeddedCover && !coverTags.has(file.itemId)) {
-        coverTags.set(file.itemId, `${file.id}-${file.updatedAt}`);
-      }
-    }
-  }
-  const hasLyrics = await lyricsOf(lyrics, audio.map((row) => row.id));
-  return (item) => {
-    if (!NAMED_TYPES.has(item.type)) return {};
-    const parent = item.parentId ? names.get(item.parentId) : undefined;
-    return {
-      parentName: parent?.title,
-      rootName: item.rootId ? names.get(item.rootId)?.title : undefined,
-      parentImagePath: item.type === 'Audio' ? parent?.posterPath : undefined,
-      ...(item.type === 'Audio' ? { hasLyrics: hasLyrics(item.id), embeddedCoverTag: coverTags.get(item.id) } : {}),
-    };
-  };
-}
-
-// Whether each track has lyrics: every one the host does not know to have none.
-async function lyricsOf(
-  lyrics: LyricsProvider | undefined,
-  itemIds: string[],
-): Promise<(itemId: string) => boolean> {
-  if (!lyrics) return () => false;
-  const missing = itemIds.length > 0 ? await lyrics.missing(itemIds) : new Set<string>();
-  return (itemId) => !missing.has(itemId);
 }
 
 function sortItems(
