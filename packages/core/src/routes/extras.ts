@@ -61,6 +61,13 @@ function listMediaType(type: ItemType): 'Audio' | 'Video' | undefined {
   return mediaType ? 'Video' : undefined;
 }
 
+function requestedMediaType(value: unknown): 'Audio' | 'Video' | undefined {
+  const name = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (name === 'audio') return 'Audio';
+  if (name === 'video') return 'Video';
+  return undefined;
+}
+
 function imagePathToTag(path?: string | null, fallback = 'primary'): string | undefined {
   if (!path) return undefined;
   return path.replace(/^\//, '').replace(/\.[^.]+$/, '') || fallback;
@@ -73,11 +80,13 @@ export async function loadCustomListSummaryMap(
   const map = new Map<string, CustomListSummaryInfo>();
   if (listIds.length === 0) return map;
 
+  // An entry the library does not hold yet is not shown, but says what the playlist is made of.
   const entries = await db
     .select({
       listId: customListItems.listId,
       type: mediaItems.type,
       details: mediaItems.details,
+      addedAt: mediaItems.addedAt,
     })
     .from(customListItems)
     .innerJoin(mediaItems, eq(customListItems.itemId, mediaItems.id))
@@ -85,7 +94,7 @@ export async function loadCustomListSummaryMap(
       and(
         inArray(customListItems.listId, listIds),
         isNull(customListItems.deletedAt),
-        heldItem,
+        liveItem,
       ),
     )
     .orderBy(asc(customListItems.position));
@@ -97,6 +106,8 @@ export async function loadCustomListSummaryMap(
       backdropPath: null,
       mediaType: listMediaType(e.type),
     };
+    map.set(e.listId, cur);
+    if (e.addedAt === null) continue;
     cur.childCount += 1;
     if (!cur.posterPath) cur.posterPath = e.details.posterPath ?? e.details.stillPath ?? null;
     if (!cur.backdropPath) cur.backdropPath = e.details.backdropPath ?? e.details.stillPath ?? null;
@@ -124,8 +135,9 @@ export function formatCustomListDto(
     Id: list.id,
     Type: list.kind, // 'Playlist' | 'BoxSet'
     IsFolder: true,
-    // [spec: playlists-1]
-    MediaType: summary?.mediaType ?? 'Video',
+    // [spec: playlists-1] Jellyfin creates a playlist of no known media as an audio playlist.
+    MediaType:
+      list.details.mediaType ?? summary?.mediaType ?? (list.kind === 'Playlist' ? 'Audio' : 'Video'),
     Overview: list.details.overview,
     DateCreated: new Date(list.createdAt).toISOString(),
     ChildCount: childCount,
@@ -612,6 +624,7 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
       Name?: string;
       Ids?: string[];
       UserId?: string;
+      MediaType?: string;
     };
     const name = (c.req.query('Name') || c.req.query('name') || body.Name || '').trim();
     if (!name) return c.json({ error: 'Playlist name is required' }, 400);
@@ -621,6 +634,10 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
       ...(Array.isArray(body.Ids) ? body.Ids : []),
     ];
 
+    const mediaType = requestedMediaType(
+      c.req.query('MediaType') || c.req.query('mediaType') || body.MediaType,
+    );
+
     const id = generateId();
     const now = Date.now();
     const db = c.get('db');
@@ -629,7 +646,7 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
       kind: 'Playlist',
       ownerUserId: currentUser.id,
       name,
-      details: {},
+      details: { mediaType },
       createdAt: now,
       updatedAt: now,
     });
