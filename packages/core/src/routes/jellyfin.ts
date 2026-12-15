@@ -11,6 +11,7 @@ import {
   formatUserDto,
 } from '../dto';
 import { generateId } from '../ids';
+import { formatLyricDto, type LyricsProvider } from '../lyrics';
 import { heldItem, liveItem, loadExternalIds, loadItemNames, mediaTypeOf } from '../items';
 import { buildTmdbImageUrl } from '../media/tmdb';
 import { renderPluginSvg } from '../plugins/artwork';
@@ -169,16 +170,27 @@ function parseIdList(c: Context<JellyfinEnv>, name: string): string[] {
 
 // What a list response shows of each row's parent and root: their titles, and the album's
 // cover for a track.
+// The names of each item's parent and root, and whether a track has lyrics.
 async function loadNameOptions(
   db: JellyfinDatabase,
   rows: MediaItemRow[],
+  lyrics: LyricsProvider | undefined,
 ): Promise<
-  (item: MediaItemRow) => { parentName?: string; rootName?: string; parentImagePath?: string }
+  (item: MediaItemRow) => {
+    parentName?: string;
+    rootName?: string;
+    parentImagePath?: string;
+    hasLyrics?: boolean;
+  }
 > {
   const named = rows.filter((r) => NAMED_TYPES.has(r.type));
   const names = await loadItemNames(
     db,
     named.flatMap((r) => [r.parentId, r.rootId]),
+  );
+  const hasLyrics = await lyricsOf(
+    lyrics,
+    rows.filter((r) => r.type === 'Audio').map((r) => r.id),
   );
   return (item) => {
     if (!NAMED_TYPES.has(item.type)) return {};
@@ -187,8 +199,19 @@ async function loadNameOptions(
       parentName: parent?.title,
       rootName: item.rootId ? names.get(item.rootId)?.title : undefined,
       parentImagePath: item.type === 'Audio' ? parent?.posterPath : undefined,
+      ...(item.type === 'Audio' ? { hasLyrics: hasLyrics(item.id) } : {}),
     };
   };
+}
+
+// Whether each track has lyrics: every one the host does not know to have none.
+async function lyricsOf(
+  lyrics: LyricsProvider | undefined,
+  itemIds: string[],
+): Promise<(itemId: string) => boolean> {
+  if (!lyrics) return () => false;
+  const missing = itemIds.length > 0 ? await lyrics.missing(itemIds) : new Set<string>();
+  return (itemId) => !missing.has(itemId);
 }
 
 function sortItems(
@@ -643,7 +666,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
       rows.map((r) => r.id),
     );
     const unplayedMap = await loadUnplayedCountMap(db, targetId, rows);
-    const nameOptions = await loadNameOptions(db, rows);
+    const nameOptions = await loadNameOptions(db, rows, c.get('lyrics'));
     const serverId = c.get('server').id;
     const token = c.get('authToken');
 
@@ -727,6 +750,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
     const nameOptions = await loadNameOptions(
       db,
       paged.map((p) => p.item),
+      c.get('lyrics'),
     );
 
     const serverId = c.get('server').id;
@@ -925,6 +949,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
         const nameOptions = await loadNameOptions(
           db,
           pagedEntries.map((e) => e.item),
+          c.get('lyrics'),
         );
         const serverId = c.get('server').id;
         const token = c.get('authToken');
@@ -1094,7 +1119,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
     const total = rows.length;
     const paged = rows.slice(startIndex, startIndex + limit);
     const unplayedMap = await loadUnplayedCountMap(db, targetId, paged);
-    const nameOptions = await loadNameOptions(db, paged);
+    const nameOptions = await loadNameOptions(db, paged, c.get('lyrics'));
     const externalIds = await loadExternalIds(
       db,
       paged.map((item) => item.id),
@@ -1411,7 +1436,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
     const playbackMap = await loadPlaybackMap(db, targetId, [item.id]);
     const { filesByItem, subsByFile } = await loadFilesAndSubtitles(db, [item.id]);
     const externalIds = (await loadExternalIds(db, [item.id])).get(item.id);
-    const nameOptions = await loadNameOptions(db, [item]);
+    const nameOptions = await loadNameOptions(db, [item], c.get('lyrics'));
 
     let childCount: number | undefined;
     if (['MusicAlbum', 'MusicArtist', 'Series', 'Season'].includes(item.type)) {
@@ -1502,7 +1527,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
       .where(and(heldItem, eq(mediaItems.libraryId, item.libraryId), eq(mediaItems.type, item.type)))
       .limit(limit + 1);
     const similar = candidates.filter((r) => r.id !== item.id).slice(0, limit);
-    const nameOptions = await loadNameOptions(db, similar);
+    const nameOptions = await loadNameOptions(db, similar, c.get('lyrics'));
     const serverId = c.get('server').id;
     const token = c.get('authToken');
     return c.json({
@@ -1673,7 +1698,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
       targetId,
       mix.map((t) => t.id),
     );
-    const nameOptions = await loadNameOptions(db, mix);
+    const nameOptions = await loadNameOptions(db, mix, c.get('lyrics'));
     const serverId = c.get('server').id;
     const token = c.get('authToken');
     return c.json({
@@ -1795,6 +1820,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
     const nameOptions = await loadNameOptions(
       db,
       paged.map((p) => p.episode),
+      c.get('lyrics'),
     );
 
     const serverId = c.get('server').id;
@@ -1927,7 +1953,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
       paged.map((e) => e.id),
     );
 
-    const nameOptions = await loadNameOptions(db, paged);
+    const nameOptions = await loadNameOptions(db, paged, c.get('lyrics'));
     const serverId = c.get('server').id;
     const token = c.get('authToken');
 
@@ -2108,6 +2134,24 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
   // PlaybackInfo, 302 Direct Stream & External Subtitles
   // =========================================================
 
+  // The lyrics of a track, read from the host, as Jellyfin's LyricDto.
+  app.get('/audio/:itemId/lyrics', requireJellyfinAuth, async (c) => {
+    const currentUser = c.get('currentUser')!;
+    const lyrics = c.get('lyrics');
+    const db = c.get('db');
+    const [item] = await db
+      .select()
+      .from(mediaItems)
+      .where(and(eq(mediaItems.id, c.req.param('itemId')), liveItem))
+      .limit(1);
+    if (!item || item.type !== 'Audio') return c.json({ error: 'Item not found' }, 404);
+    if (!canAccessItem(currentUser, item)) return c.json({ error: 'Forbidden' }, 403);
+    const [file] = (await loadFilesAndSubtitles(db, [item.id])).filesByItem.get(item.id) ?? [];
+    const found = lyrics && file ? await lyrics.read(file.id) : null;
+    if (!found) return c.json({ error: 'Lyrics not found' }, 404);
+    return c.json(formatLyricDto(found.text));
+  });
+
   const handlePlaybackInfo = async (c: Context<JellyfinEnv>) => {
     const currentUser = c.get('currentUser')!;
     const itemId = c.req.param('itemId');
@@ -2137,6 +2181,8 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
     const { filesByItem, subsByFile } = await loadFilesAndSubtitles(db, [item.id]);
     const files = filesByItem.get(item.id) ?? [];
     const token = c.get('authToken');
+    const hasLyrics =
+      item.type === 'Audio' && (await lyricsOf(c.get('lyrics'), [item.id]))(item.id);
 
     return c.json({
       MediaSources: files.map((f, idx) =>
@@ -2146,6 +2192,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
           subsByFile.get(f.id) ?? [],
           token,
           idx === 0 ? item.id : f.id,
+          hasLyrics,
         ),
       ),
       PlaySessionId: generateId(),

@@ -209,3 +209,93 @@ describe('a music client', () => {
     }
   });
 });
+
+describe('lyrics', () => {
+  type Track = Awaited<ReturnType<typeof fileDiscovery>>['tracks'][number];
+  const SYNCED = '[ti:One More Time]\n[00:01.50]One more time\n[00:04.00][00:08.25]We\'re gonna celebrate';
+
+  async function withLyrics() {
+    const asked: string[][] = [];
+    const read: string[] = [];
+    let texts = new Map<string, string>();
+    let missing = new Set<string>();
+    const host = await createHost({
+      basePath: '/jellyfin',
+      lyrics: {
+        async missing(itemIds) {
+          asked.push(itemIds);
+          return new Set(itemIds.filter((id) => missing.has(id)));
+        },
+        async read(fileId) {
+          read.push(fileId);
+          const text = texts.get(fileId);
+          return text ? { text } : null;
+        },
+      },
+    });
+    const filed = await fileDiscovery(host);
+    const [veridis, aerodynamic, oneMoreTime] = filed.tracks as [Track, Track, Track];
+    const fileOf = async (itemId: string) =>
+      (await host.db.select().from(schema.mediaFiles).where(eq(schema.mediaFiles.itemId, itemId)))[0]!.id;
+    texts = new Map([
+      [await fileOf(oneMoreTime.id), SYNCED],
+      [await fileOf(veridis.id), '\n  Plain words\nSecond line  \n\n'],
+    ]);
+    missing = new Set([aerodynamic.id]);
+    return { host, asked, read, ...filed, veridis, aerodynamic, oneMoreTime, fileOf };
+  }
+
+  it('music-4: reports which tracks have lyrics and serves them', async () => {
+    const { host, asked, read, album, veridis, aerodynamic, oneMoreTime, fileOf } = await withLyrics();
+
+    const tracks = await json<ItemList>(
+      host,
+      `/Users/${USER}/Items?ParentId=${album.id}&IncludeItemTypes=Audio&SortBy=ParentIndexNumber,IndexNumber,SortName`,
+    );
+    expect(tracks.Items.map((t) => [t.Name, t['HasLyrics']])).toEqual([
+      ['One More Time', true],
+      ['Aerodynamic', false],
+      ['Veridis Quo', true],
+    ]);
+    expect(asked).toEqual([expect.arrayContaining([veridis.id, aerodynamic.id, oneMoreTime.id])]);
+    expect(read).toEqual([]);
+
+    type Info = { MediaSources: Array<{ MediaStreams: Array<Record<string, unknown>> }> };
+    const streams = async (id: string) =>
+      (await json<Info>(host, `/Items/${id}/PlaybackInfo?userId=${USER}`, { method: 'POST' })).MediaSources[0]!
+        .MediaStreams;
+    expect(await streams(oneMoreTime.id)).toEqual([
+      expect.objectContaining({ Type: 'Audio', Index: 0 }),
+      expect.objectContaining({ Type: 'Lyric', Index: 1, IsExternal: true }),
+    ]);
+    expect((await streams(aerodynamic.id)).map((s) => s['Type'])).toEqual(['Audio']);
+    const detail = await json<Item & { MediaSources: Info['MediaSources'] }>(host, `/Users/${USER}/Items/${oneMoreTime.id}`);
+    expect(detail['HasLyrics']).toBe(true);
+    expect(detail.MediaSources[0]!.MediaStreams.map((s) => s['Type'])).toEqual(['Audio', 'Lyric']);
+
+    expect(await json(host, `/Audio/${oneMoreTime.id}/Lyrics`)).toEqual({
+      Metadata: { IsSynced: true },
+      Lyrics: [
+        { Text: 'One more time', Start: 15_000_000 },
+        { Text: "We're gonna celebrate", Start: 40_000_000 },
+        { Text: "We're gonna celebrate", Start: 82_500_000 },
+      ],
+    });
+    expect(read).toEqual([await fileOf(oneMoreTime.id)]);
+    expect(await json(host, `/Audio/${veridis.id}/Lyrics`)).toEqual({
+      Metadata: { IsSynced: false },
+      Lyrics: [{ Text: '  Plain words' }, { Text: 'Second line' }],
+    });
+    for (const id of [aerodynamic.id, album.id, 'no-such-item']) {
+      expect((await host.authed(`/jellyfin/Audio/${id}/Lyrics`)).status, id).toBe(404);
+    }
+  });
+
+  it('music-4: reports no lyrics when the host has none to offer', async () => {
+    const host = await createHost({ basePath: '/jellyfin' });
+    const { album, tracks } = await fileDiscovery(host);
+    const listed = await json<ItemList>(host, `/Users/${USER}/Items?ParentId=${album.id}&IncludeItemTypes=Audio`);
+    expect(listed.Items.map((t) => t['HasLyrics'])).toEqual([false, false, false]);
+    expect((await host.authed(`/jellyfin/Audio/${tracks[0]!.id}/Lyrics`)).status).toBe(404);
+  });
+});

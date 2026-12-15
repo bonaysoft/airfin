@@ -27,6 +27,7 @@ export type {
 } from './context';
 export type { JellyfinDatabase } from './db';
 export { formatLibraryViewDto, formatUserDto } from './dto';
+export { formatLyricDto, type LyricDto, type LyricsProvider } from './lyrics';
 export { generateId } from './ids';
 export {
   EXTERNAL_ID_PROVIDERS,

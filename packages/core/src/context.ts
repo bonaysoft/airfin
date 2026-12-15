@@ -1,5 +1,6 @@
 import type { CacheStore } from './cache';
 import type { JellyfinDatabase } from './db';
+import type { LyricsProvider } from './lyrics';
 import type { TmdbClient } from './media/tmdb';
 import type { PluginRegistry } from './plugins/registry';
 import type { StorageRegistry } from './storage';
@@ -55,6 +56,8 @@ export interface JellyfinDeps {
   // The plugins the server runs, with the host's own defaults. Without it the built-in plugins
   // run with theirs.
   plugins?: PluginRegistry;
+  // The lyrics of the host's tracks. Without it no track reports lyrics.
+  lyrics?: LyricsProvider;
 }
 
 export interface JellyfinVariables extends JellyfinDeps {
