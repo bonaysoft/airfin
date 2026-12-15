@@ -327,6 +327,14 @@ export class SyncEngine {
       }
 
       result.cursor = cursor;
+      if (provider.readRange && existingState?.cursor && !fullResync) {
+        let after: string | undefined;
+        do {
+          const backfill = await this.catalog.backfillAudioRuntimes(storageId, after);
+          result.updated += backfill.updated;
+          after = backfill.next;
+        } while (after);
+      }
       const doneAt = new Date().toISOString();
       await this.upsertSyncState(storageId, {
         cursor,

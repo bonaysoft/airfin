@@ -192,7 +192,16 @@ export const mediaItemExternalIds = sqliteTable(
 );
 
 // What a scanner or the host knows about a file's streams. Shown to clients, never filtered.
+export interface EmbeddedCover {
+  offset: number;
+  length: number;
+  contentType: 'image/jpeg' | 'image/png';
+}
+
 export interface MediaInfo {
+  embeddedCover?: EmbeddedCover;
+  // The item runtime that was read from this particular file.
+  audioRuntimeTicks?: number;
   bitrate?: number;
   audioCodec?: string;
   videoCodec?: string;

@@ -1,7 +1,9 @@
-import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, isNull } from 'drizzle-orm';
 import type { JellyfinDatabase } from './db';
 import { generateId } from './ids';
 import { EXTERNAL_ID_PROVIDERS, liveItem, type ExternalId } from './items';
+import { AUDIO_PROBE_CONTAINERS, readAudioMetadata } from './media/audio-metadata';
+import type { AudioMetadata } from './media/audio-reader';
 import { rankCandidates } from './media/match';
 import {
   classifyFile,
@@ -13,6 +15,7 @@ import {
 } from './media/parser';
 import type { TmdbClient } from './media/tmdb';
 import type { PluginRegistry } from './plugins/registry';
+import type { StorageRegistry } from './storage';
 import {
   customListItems,
   mediaFiles,
@@ -143,15 +146,17 @@ function defined<T extends object>(value: T): Partial<T> {
 export class MediaCatalog {
   private readonly tmdb?: TmdbClient;
   private readonly plugins?: PluginRegistry;
+  private readonly storage?: StorageRegistry;
 
-  // `tmdb` identifies scanned files and `plugins` hears about items a scan changed. A host
-  // that identifies its own items needs neither.
+  // Hosts can supply storage to read music metadata from bounded file ranges.
+  // `tmdb` identifies scanned videos and `plugins` hears about items a scan changed.
   constructor(
     private readonly db: JellyfinDatabase,
-    options: { tmdb?: TmdbClient; plugins?: PluginRegistry } = {},
+    options: { tmdb?: TmdbClient; plugins?: PluginRegistry; storage?: StorageRegistry } = {},
   ) {
     this.tmdb = options.tmdb?.isConfigured ? options.tmdb : undefined;
     this.plugins = options.plugins;
+    this.storage = options.storage;
   }
 
   // ---------------------------------------------------------------------------------------
@@ -309,6 +314,12 @@ export class MediaCatalog {
   // object filed again moves to the item given.
   public async addFile(itemId: string, file: StoredFile): Promise<MediaFileRow> {
     const item = await this.requireItem(itemId);
+    const existing = await this.findFile(file.storageId, file);
+    if (item.type !== 'Audio') return this.storeFile(item, file, existing);
+    return this.storeAudio(item, file, await this.probeAudio(file), existing);
+  }
+
+  private async storeFile(item: MediaItemRow, file: StoredFile, existing?: MediaFileRow): Promise<MediaFileRow> {
     if (!item.libraryId) throw new Error(`Item ${item.id} is in no library, so it cannot hold a file`);
 
     const now = Date.now();
@@ -321,7 +332,6 @@ export class MediaCatalog {
       mediaInfo: file.mediaInfo ?? null,
       updatedAt: now,
     };
-    const existing = await this.findFile(file.storageId, { remoteId: file.remoteId });
     let row: MediaFileRow;
     if (existing) {
       await this.db.update(mediaFiles).set(values).where(eq(mediaFiles.id, existing.id));
@@ -439,7 +449,7 @@ export class MediaCatalog {
   }
 
   // ---------------------------------------------------------------------------------------
-  // Scanned files, which the catalog identifies by their path
+  // Scanned files, which the catalog identifies by their path and audio tags
   // ---------------------------------------------------------------------------------------
 
   public async upsertFile(
@@ -457,7 +467,13 @@ export class MediaCatalog {
     const existing = await this.findFile(storageId, { remoteId: file.remoteId });
     let item: MediaItemRow | null;
     if (kind === 'audio' && library.collectionType === 'music') {
-      item = await this.ensureTrack(library, stored);
+      const oldTrack = existing?.remotePath === stored.path ? await this.getItem(existing.itemId) : null;
+      const unchanged = oldTrack?.type === 'Audio' && oldTrack.libraryId === library.id;
+      const audio = await this.probeAudio(stored);
+      item = unchanged ? oldTrack : await this.ensureTrack(library, stored, audio);
+      if (!item) return 'ignored';
+      await this.storeAudio(item, stored, audio, existing, hint?.runtimeTicks);
+      return existing ? 'updated' : 'added';
     } else if (kind === 'video' && library.collectionType === 'movies') {
       item = await this.ensureMovie(library, stored, hint, existing?.itemId);
     } else if (kind === 'video' && library.collectionType === 'tvshows') {
@@ -467,8 +483,43 @@ export class MediaCatalog {
     }
     if (!item) return 'ignored';
 
-    await this.addFile(item.id, stored);
+    await this.storeFile(item, stored, existing);
     return existing ? 'updated' : 'added';
+  }
+
+  // An incremental storage scan may never see old files again. Page through held tracks
+  // without a duration so the host can bound this work and resume at the next scan.
+  public async backfillAudioRuntimes(storageId: string, after?: string): Promise<{
+    updated: number;
+    next?: string;
+  }> {
+    const provider = this.storage?.get(storageId);
+    if (!provider?.readRange) return { updated: 0 };
+    const limit = 8;
+    const files = await this.db
+      .select({ file: mediaFiles })
+      .from(mediaFiles)
+      .innerJoin(mediaItems, eq(mediaItems.id, mediaFiles.itemId))
+      .where(and(
+        eq(mediaFiles.storageId, storageId), isNull(mediaFiles.deletedAt),
+        eq(mediaItems.type, 'Audio'), liveItem, isNull(mediaItems.runtimeTicks),
+        inArray(mediaFiles.container, AUDIO_PROBE_CONTAINERS),
+        after === undefined ? undefined : gt(mediaFiles.id, after),
+      ))
+      .orderBy(asc(mediaFiles.id))
+      .limit(limit + 1);
+
+    let updated = 0;
+    for (const { file } of files.slice(0, limit)) {
+      const audio = await readAudioMetadata(provider, file);
+      if (!audio.runtimeTicks) continue;
+      const mediaInfo = this.audioMediaInfo(file.size, file.mediaInfo ?? undefined, audio, audio.runtimeTicks);
+      const [current] = await this.db.update(mediaFiles).set({ mediaInfo }).where(and(
+        eq(mediaFiles.id, file.id), eq(mediaFiles.updatedAt, file.updatedAt), isNull(mediaFiles.deletedAt),
+      )).returning({ itemId: mediaFiles.itemId });
+      if (current && await this.setAudioRuntime(current.itemId, audio.runtimeTicks, null)) updated++;
+    }
+    return { updated, next: files.length > limit ? files[limit - 1]!.file.id : undefined };
   }
 
   // Points an item at a TMDB title and reads its card from there.
@@ -836,9 +887,60 @@ export class MediaCatalog {
     });
   }
 
-  // A track is filed by its folders: `Artist/Album (Year)/01 - Title.flac`.
-  private async ensureTrack(library: LibraryRow, file: StoredFile): Promise<MediaItemRow | null> {
-    const parsed = parseAudioPath(file.path);
+  private probeAudio(file: StoredFile) {
+    return readAudioMetadata(this.storage?.get(file.storageId), {
+      ...file, container: file.container ?? getExtension(file.path),
+    });
+  }
+
+  private async storeAudio(
+    item: MediaItemRow, file: StoredFile, audio: AudioMetadata & { unavailable?: boolean },
+    existing?: MediaFileRow, runtimeHint?: number,
+  ): Promise<MediaFileRow> {
+    const previous = existing?.itemId === item.id ? existing.mediaInfo?.audioRuntimeTicks : undefined;
+    const canUpdate = item.runtimeTicks === null || item.runtimeTicks === previous;
+    const runtime = runtimeHint ?? audio.runtimeTicks;
+    const changeRuntime = canUpdate && (runtime !== undefined || (previous !== undefined && !audio.unavailable));
+    const fileRuntime = changeRuntime && runtimeHint === undefined ? runtime : undefined;
+    let mediaInfo = this.audioMediaInfo(file.size, file.mediaInfo, audio, fileRuntime);
+    if (audio.unavailable && existing?.itemId === item.id) {
+      const cached = existing.size === file.size ? existing.mediaInfo : { audioRuntimeTicks: previous };
+      mediaInfo = { ...cached, ...mediaInfo };
+    }
+    const result = await this.storeFile(item, { ...file, mediaInfo }, existing);
+    if (changeRuntime) await this.setAudioRuntime(item.id, runtime ?? null, item.runtimeTicks);
+    return result;
+  }
+
+  private audioMediaInfo(
+    size: number, info: MediaInfo | undefined, audio: AudioMetadata, runtime?: number,
+  ): MediaInfo | undefined {
+    if (!audio.cover && !audio.runtimeTicks && !info) return undefined;
+    return {
+      bitrate: audio.runtimeTicks ? Math.round(size * 80_000_000 / audio.runtimeTicks) : undefined,
+      ...info,
+      ...(runtime ? { audioRuntimeTicks: runtime } : {}),
+      ...(audio.cover ? { embeddedCover: audio.cover } : {}),
+    };
+  }
+
+  private async setAudioRuntime(itemId: string, runtime: number | null, previous: number | null): Promise<boolean> {
+    if (runtime === previous || (runtime !== null && (!Number.isSafeInteger(runtime) || runtime <= 0))) return false;
+    const [updated] = await this.db.update(mediaItems)
+      .set({ runtimeTicks: runtime, updatedAt: Date.now() })
+      .where(and(
+        eq(mediaItems.id, itemId), liveItem,
+        previous === null ? isNull(mediaItems.runtimeTicks) : eq(mediaItems.runtimeTicks, previous),
+      ))
+      .returning({ id: mediaItems.id });
+    return Boolean(updated);
+  }
+
+  // A track's path takes precedence over the tags: `Artist/Album (Year)/01 - Title.flac`.
+  private async ensureTrack(
+    library: LibraryRow, file: StoredFile, tags: AudioMetadata,
+  ): Promise<MediaItemRow | null> {
+    const parsed = parseAudioPath(file.path, tags);
     if (!parsed) return null;
 
     const byTitle = async (type: ItemType, parentId: string | null, title: string) => {

@@ -37,6 +37,34 @@ function base64UrlToBytes(str: string): Uint8Array<ArrayBuffer> {
 }
 
 describe('GoogleDriveProvider', () => {
+  it('reads only the requested bytes and cancels a full-file response', async () => {
+    const canceled = vi.fn();
+    const fetchFn = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(Uint8Array.of(1, 2, 3), {
+        status: 206, headers: { 'Content-Range': 'bytes 10-12/100000000' },
+      }))
+      .mockResolvedValueOnce(new Response(new ReadableStream({ cancel: canceled })))
+      .mockResolvedValueOnce(new Response(Uint8Array.of(1, 2), {
+        status: 206, headers: { 'Content-Range': 'bytes 10-12/100000000' },
+      }))
+      .mockResolvedValueOnce(new Response(Uint8Array.of(1, 2, 3, 4), {
+        status: 206, headers: { 'Content-Range': 'bytes 10-12/100000000' },
+      }));
+    const provider = new GoogleDriveProvider(
+      'gdrive',
+      { serviceAccountEmail: 'unused', privateKey: 'unused' },
+      { fetchFn },
+    );
+    vi.spyOn(provider, 'getAccessToken').mockResolvedValue('test-token');
+
+    expect(await provider.readRange('song', 10, 3)).toEqual(Uint8Array.of(1, 2, 3));
+    expect(new Headers(fetchFn.mock.calls[0]?.[1]?.headers).get('Range')).toBe('bytes=10-12');
+    expect(await provider.readRange('song', 10, 3)).toBeNull();
+    expect(canceled).toHaveBeenCalledOnce();
+    expect(await provider.readRange('song', 10, 3)).toBeNull();
+    expect(await provider.readRange('song', 10, 3)).toBeNull();
+  });
+
   it('signs a verifiable RS256 Service Account JWT using Web Crypto', async () => {
     const { privateKeyPem, publicKey } = await generateTestRsaKeyPairPem();
     const jwt = await signServiceAccountJwt(
