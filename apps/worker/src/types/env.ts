@@ -11,6 +11,7 @@ export interface Env {
   HOLYARRS_WEBHOOK_SECRET?: string;
   STORAGE_CONFIG?: string;
   ENABLE_MOCK_STORAGE?: string;
+  PREVIEW_MUSIC_ORIGIN?: string;
 }
 
 export interface StorageConfigItem {

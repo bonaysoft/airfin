@@ -221,3 +221,27 @@ pnpm test
 ## 许可证
 
 [AGPL-3.0-only](LICENSE)。把修改过的 Airfin 通过网络提供给他人使用时，必须向他们提供对应的源代码。
+
+## Preview music checks
+
+从 PR 的 Cloudflare 机器人评论打开预览地址。每次预览构建迁移共享的 `airfin-preview` D1 并补齐 `Preview Music` 音乐库。`preview-music` 存储指向专用 R2 测试桶，包含三段 [CC0 许可的合成音频](apps/worker/fixtures/preview-music/LICENSE)。
+
+将 `PREVIEW` 设为 PR 评论里的预览地址，将 `PREVIEW_TOKEN` 设为该预览的 Jellyfin 管理员会话令牌。扫描限定在测试存储，`fullResync` 让已经扫过的测试曲目重新参与扫描。
+
+```sh
+curl -fsS "$PREVIEW/api/setup/status" | jq '{storageCount, libraryCount}'
+curl -fsS "$PREVIEW/api/admin/sync" \
+  -H "X-Emby-Token: $PREVIEW_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"storageId":"preview-music","fullResync":true}'
+curl -fsS "$PREVIEW/Items?ParentId=5cdcdb598b954da7a6d3e085f9a72445&Recursive=true&IncludeItemTypes=Audio" \
+  -H "X-Emby-Token: $PREVIEW_TOKEN" | jq '.Items[] | {Id, Name, Artists, Album, RunTimeTicks}'
+```
+
+确认预览已有存储和媒体库，扫描无错误，曲目 `copper`（FLAC）、`silver`（MP3）、`gold`（M4A）均显示 `Airfin Fixture`、`Preview Signals` 和大约 2、3、4 秒的时长。将 `TRACK_ID` 设为其中一个 ID，响应应为 `206`，且 `Content-Range` 以 `bytes 0-31/` 开头。
+
+```sh
+curl -fsS -D - -o /dev/null "$PREVIEW/Audio/$TRACK_ID/stream" \
+  -H "X-Emby-Token: $PREVIEW_TOKEN" -H 'Range: bytes=0-31'
+```
+
+恢复测试桶时，使用已授权的 Realmroot 身份从仓库根目录运行 `node apps/worker/scripts/upload-preview-music.mjs`。该命令可重复上传清单中的文件。替换音频时更新清单版本和修改时间，先上传新版本，再提交预览使用的新清单。
