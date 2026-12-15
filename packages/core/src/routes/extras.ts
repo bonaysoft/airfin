@@ -6,7 +6,7 @@ import type { JellyfinEnv, JellyfinUser } from '../context';
 import type { JellyfinDatabase } from '../db';
 import { formatBaseItemDto } from '../dto';
 import { generateId } from '../ids';
-import { EXTERNAL_ID_PROVIDERS, heldItem, liveItem, mediaTypeOf } from '../items';
+import { EXTERNAL_ID_PROVIDERS, heldItem, liveItem, loadNameOptions, mediaTypeOf } from '../items';
 import {
   customListItems,
   customLists,
@@ -513,8 +513,9 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
 
     const serverId = c.get('server').id;
     const token = c.get('authToken');
+    const nameOptions = await loadNameOptions(db, rows, c.get('lyrics'));
     return c.json({
-      Items: rows.map((item) => formatBaseItemDto({ item, serverId, token })),
+      Items: rows.map((item) => formatBaseItemDto({ item, serverId, ...nameOptions(item), token })),
       TotalRecordCount: rows.length,
       StartIndex: 0,
     });
@@ -702,9 +703,10 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
 
     const serverId = c.get('server').id;
     const token = c.get('authToken');
+    const nameOptions = await loadNameOptions(db, paged.map((p) => p.item), c.get('lyrics'));
     return c.json({
       Items: paged.map(({ entry, item }) => ({
-        ...formatBaseItemDto({ item, serverId, playback: pbMap.get(item.id), token }),
+        ...formatBaseItemDto({ item, serverId, playback: pbMap.get(item.id), ...nameOptions(item), token }),
         PlaylistItemId: entry.id,
       })),
       TotalRecordCount: entries.length,
