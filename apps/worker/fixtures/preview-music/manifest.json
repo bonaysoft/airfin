@@ -1,9 +1,9 @@
 {
-  "version": "v1",
-  "modifiedTime": "2026-12-15T00:00:00.000Z",
+  "version": "v2",
+  "modifiedTime": "2026-12-15T12:00:00.000Z",
   "tracks": [
     { "name": "copper.flac", "size": 24939, "mimeType": "audio/flac" },
-    { "name": "silver.mp3", "size": 24374, "mimeType": "audio/mpeg" },
+    { "name": "silver.mp3", "size": 12540, "mimeType": "audio/mpeg" },
     { "name": "gold.m4a", "size": 17701, "mimeType": "audio/mp4" }
   ]
 }

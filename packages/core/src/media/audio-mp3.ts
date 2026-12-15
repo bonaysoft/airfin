@@ -120,15 +120,17 @@ async function mp3Duration(reader: AudioReader, start: number): Promise<number |
   let frames = 0;
   let sameBitrate = true;
   let offset = start;
+  let second: typeof first | undefined;
   while (frames < 24 && offset < end) {
     const header = await reader.read(offset, 4);
     const frame = header && mpegFrame(header);
     if (!frame || frame.rate !== first.rate || frame.samples !== first.samples || offset + frame.frameLength > end) return;
     sameBitrate &&= frame.kbps === first.kbps;
+    if (frames === 1) second = frame;
     offset += frame.frameLength;
     frames++;
   }
-  if (frames < 2) return;
+  if (frames < 2 || !second) return;
 
   const audioBytes = end - start;
   const xing = first.xingOffset;
@@ -143,8 +145,10 @@ async function mp3Duration(reader: AudioReader, start: number): Promise<number |
       const declaredBytes = flags & 2 ? firstFrame.getUint32(xing + 12) : audioBytes;
       const [minKbps, maxKbps] = first.samples === 1152 ? [32, 320] : [8, 160];
       const bytesAtKbps = first.samples * 125 / first.rate;
-      const minFrameBytes = marker === 'Info' ? Math.floor(first.frameBytes) : Math.floor(bytesAtKbps * minKbps);
-      const maxFrameBytes = marker === 'Info' ? Math.floor(first.frameBytes) + 1 : Math.floor(bytesAtKbps * maxKbps) + 1;
+      // An Info frame marks constant bitrate, but the encoder may write the Info frame itself at a
+      // higher bitrate when one audio frame is too small to hold it, as LAME does at 22.05 kHz.
+      const minFrameBytes = marker === 'Info' ? Math.floor(second.frameBytes) : Math.floor(bytesAtKbps * minKbps);
+      const maxFrameBytes = marker === 'Info' ? Math.floor(second.frameBytes) + 1 : Math.floor(bytesAtKbps * maxKbps) + 1;
       const observed = offset - start;
       const remaining = count - frames;
       // Some encoders omit the metadata frame from the count.
