@@ -79,6 +79,8 @@ export interface ListDetails {
   overview?: string;
   posterPath?: string;
   backdropPath?: string;
+  // The media a client created the playlist for.
+  mediaType?: 'Audio' | 'Video';
 }
 
 export const libraries = sqliteTable(
