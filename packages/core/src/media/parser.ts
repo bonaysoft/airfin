@@ -300,8 +300,11 @@ export function classifyFile(filePath: string): FileKind {
 
 // Reads a track from `Artist/Album (Year)/01 - Title.flac`, with an optional `CD 2` or
 // `Disc 2` folder under the album and an optional `2-01` disc prefix on the file. Null when
-// the path has no artist and album folders to read.
-export function parseAudioPath(filePath: string): ParsedTrack | null {
+// neither the path nor the tags give enough information to file the track.
+export function parseAudioPath(
+  filePath: string,
+  tags?: Partial<Pick<ParsedTrack, 'artist' | 'album' | 'discNumber' | 'trackNumber'>>,
+): ParsedTrack | null {
   const parts = filePath.replace(/\\/g, '/').split('/').filter(Boolean);
   const fileName = parts.pop();
   if (!fileName) return null;
@@ -312,21 +315,21 @@ export function parseAudioPath(filePath: string): ParsedTrack | null {
     discNumber = Number(discFolder[1]);
     parts.pop();
   }
-  const albumFolder = parts.pop();
-  const artist = parts.pop();
-  if (!albumFolder || !artist) return null;
-
-  const albumYear = albumFolder.match(/^(.*?)\s*[([](\d{4})[)\]]\s*$/);
+  const albumFolder = parts.pop()?.trim();
+  const artist = parts.pop()?.trim() || tags?.artist;
+  const albumYear = albumFolder?.match(/^(.*?)\s*[([](\d{4})[)\]]\s*$/);
+  const album = albumYear?.[1]?.trim() || albumFolder || tags?.album;
+  if (!artist || !album) return null;
   const numbered = getStem(fileName).match(/^(?:(\d)-)?(\d{1,3})(?:\s*[-._]\s*|\s+)(.+)$/);
   if (numbered?.[1]) discNumber = Number(numbered[1]);
 
   return {
-    artist: artist.trim(),
-    album: (albumYear?.[1] || albumFolder).trim(),
+    artist,
+    album,
     year: albumYear ? Number(albumYear[2]) : undefined,
     title: (numbered?.[3] ?? getStem(fileName)).trim(),
-    trackNumber: numbered ? Number(numbered[2]) : undefined,
-    discNumber,
+    trackNumber: numbered ? Number(numbered[2]) : tags?.trackNumber,
+    discNumber: discNumber ?? tags?.discNumber,
     container: getExtension(fileName),
   };
 }

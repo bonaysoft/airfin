@@ -13,6 +13,7 @@ import {
 import { generateId } from '../ids';
 import { formatLyricDto, type LyricsProvider } from '../lyrics';
 import { heldItem, liveItem, loadExternalIds, loadItemNames, mediaTypeOf } from '../items';
+import { coverType, MAX_COVER_BYTES } from '../media/audio-reader';
 import { buildTmdbImageUrl } from '../media/tmdb';
 import { renderPluginSvg } from '../plugins/artwork';
 import {
@@ -180,6 +181,7 @@ async function loadNameOptions(
     parentName?: string;
     rootName?: string;
     parentImagePath?: string;
+    embeddedCoverTag?: string;
     hasLyrics?: boolean;
   }
 > {
@@ -188,10 +190,19 @@ async function loadNameOptions(
     db,
     named.flatMap((r) => [r.parentId, r.rootId]),
   );
-  const hasLyrics = await lyricsOf(
-    lyrics,
-    rows.filter((r) => r.type === 'Audio').map((r) => r.id),
-  );
+  const audio = rows.filter((row) => row.type === 'Audio');
+  const coverTags = new Map<string, string>();
+  for (const chunk of chunkArray(audio.filter((row) => !row.details.posterPath).map((row) => row.id), D1_IN_CHUNK_SIZE)) {
+    const files = await db.select({
+      id: mediaFiles.id, itemId: mediaFiles.itemId, mediaInfo: mediaFiles.mediaInfo, updatedAt: mediaFiles.updatedAt,
+    }).from(mediaFiles).where(and(inArray(mediaFiles.itemId, chunk), isNull(mediaFiles.deletedAt)));
+    for (const file of files) {
+      if (file.mediaInfo?.embeddedCover && !coverTags.has(file.itemId)) {
+        coverTags.set(file.itemId, `${file.id}-${file.updatedAt}`);
+      }
+    }
+  }
+  const hasLyrics = await lyricsOf(lyrics, audio.map((row) => row.id));
   return (item) => {
     if (!NAMED_TYPES.has(item.type)) return {};
     const parent = item.parentId ? names.get(item.parentId) : undefined;
@@ -199,7 +210,7 @@ async function loadNameOptions(
       parentName: parent?.title,
       rootName: item.rootId ? names.get(item.rootId)?.title : undefined,
       parentImagePath: item.type === 'Audio' ? parent?.posterPath : undefined,
-      ...(item.type === 'Audio' ? { hasLyrics: hasLyrics(item.id) } : {}),
+      ...(item.type === 'Audio' ? { hasLyrics: hasLyrics(item.id), embeddedCoverTag: coverTags.get(item.id) } : {}),
     };
   };
 }
@@ -1975,7 +1986,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
   });
 
   // =========================================================
-  // Images (302 Redirect to TMDB CDN)
+  // Images
   // =========================================================
 
   const handleImageRedirect = async (c: Context<JellyfinEnv>) => {
@@ -2099,6 +2110,26 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
           (item.type === 'Episode'
             ? (item.details.stillPath ?? item.details.posterPath)
             : item.details.posterPath) ?? null;
+      }
+      if (!imagePath && item.type === 'Audio' && imageType === 'primary') {
+        const files = await db.select().from(mediaFiles)
+          .where(and(eq(mediaFiles.itemId, item.id), isNull(mediaFiles.deletedAt)));
+        const file = files.find((file) => file.mediaInfo?.embeddedCover);
+        const cover = file?.mediaInfo?.embeddedCover;
+        if (file && cover && cover.length <= MAX_COVER_BYTES && cover.length > 0 &&
+            cover.offset >= 0 && cover.offset + cover.length <= file.size) {
+          const { token, clientInfo } = extractJellyfinAuth(c);
+          const user = token ? await c.get('auth').authenticateToken(token, clientInfo) : null;
+          if (!user) return c.json({ error: 'Missing or invalid Jellyfin authentication token' }, 401);
+          if (!canAccessItem(user, item)) return c.json({ error: 'Forbidden' }, 403);
+          const provider = c.get('storage').get(file.storageId);
+          const image = await provider?.readRange?.(file.remoteId, cover.offset, cover.length).catch(() => null);
+          if (image?.length === cover.length && coverType(image) === cover.contentType) {
+            return new Response(new Uint8Array(image), {
+              headers: { 'Content-Type': cover.contentType, 'Cache-Control': 'private, max-age=86400' },
+            });
+          }
+        }
       }
       // A track without its own cover shows its album's.
       if (!imagePath && item.type === 'Audio' && item.parentId) {

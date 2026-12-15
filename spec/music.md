@@ -8,3 +8,6 @@ A Jellyfin music client such as Finamp browses a music library by artist and alb
 - **music-2: Play a track.** A client asks how to play a track and is sent to the stored file, whichever of the audio stream addresses it uses, and the position it reports is kept for the user.
 - **music-3: Covers.** An album shows the cover the host stored for it, also when that is an address outside TMDB, and a track without its own cover shows its album's.
 - **music-4: Lyrics.** A track has lyrics unless the host knows it has none. It reports `HasLyrics` and a `Lyric` media stream, and `/Audio/{id}/Lyrics` serves the host's lyrics as timed lines for LRC or plain lines for text. A host with no lyrics reports none.
+- **music-5: Read a scanned track.** A scan reads an MP3, FLAC or M4A track's duration from bounded storage ranges. Where the path lacks an artist, album, disc or track number, the scanner uses the embedded tags. An embedded front cover is available as the track's primary image.
+- **music-6: Recover missing duration.** A scan fills in the duration of a track already in the library and keeps its identity and user history. The client can then report that the track finished and see it marked played.
+- **music-7: Skip bad metadata.** A track with a usable path stays in the library when its header is corrupt or truncated. The client sees no duration in that case.

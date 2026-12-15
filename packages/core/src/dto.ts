@@ -216,6 +216,7 @@ export function formatBaseItemDto(options: {
   rootName?: string;
   // The artwork of its parent, which a track shows as its album cover.
   parentImagePath?: string;
+  embeddedCoverTag?: string;
   externalIds?: ExternalId[];
   token?: string;
   unplayedItemCount?: number;
@@ -233,6 +234,7 @@ export function formatBaseItemDto(options: {
 
   const imageTags: Record<string, string> = {};
   if (primaryImage) imageTags['Primary'] = imageTag(primaryImage);
+  else if (options.embeddedCoverTag) imageTags['Primary'] = options.embeddedCoverTag;
 
   const backdropImageTags: string[] = [];
   if (details.backdropPath) backdropImageTags.push(imageTag(details.backdropPath));
