@@ -2,6 +2,10 @@
 
 Entries start here. What came before is in the git history.
 
+## 1.9.2
+
+- A scan reads the duration of an MP3 whose Info frame was written at a higher bitrate than its audio, as LAME does for a low-bitrate file such as 32 kbps at 22.05 kHz.
+
 ## 1.9.1
 
 - A scan reads each audio file's duration and tags (MP3 ID3v2 with Xing/Info or MPEG frames, FLAC STREAMINFO and Vorbis comments, M4A mvhd and ilst) through bounded byte ranges, so Jellyfin can tell when a track finished. Path metadata still takes precedence. A host passes an optional range-capable storage registry to the catalog, including for tracks filed through `addFile`; `backfillAudioRuntimes` fills the duration of tracks already catalogued, keeping their item IDs and playback history. Embedded front covers are served as the track's primary image.
