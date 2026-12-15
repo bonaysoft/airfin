@@ -1,21 +1,44 @@
 import { normalizeMatchName } from './match';
 import { splitDashed } from './scan-path';
 
+const REMASTER = String.raw`(?:\d{4}\s+remaster(?:ed)?|remaster(?:ed)?(?:\s+\d{4})?)`;
+const REMASTER_SUFFIX = new RegExp(
+  String.raw`(?:\s*\(${REMASTER}\)|\s*\[${REMASTER}\]|\s+[-–—]\s+${REMASTER})$`,
+  'iu',
+);
+const FEATURE = String.raw`(?:feat(?:uring)?|ft)(?:\.\s*|\s+)`;
+const FEATURE_SUFFIX = new RegExp(
+  String.raw`^(.+?)(?:\s*\(${FEATURE}(.+)\)|\s*\[${FEATURE}(.+)\]|\s+${FEATURE}(.+))$`,
+  'iu',
+);
+
 function trackText(value: string): string {
-  return value
-    .normalize('NFKC')
-    .trim()
-    .replace(/\s*[([](?:\d{4}\s+)?remaster(?:ed)?[)\]]$/iu, '')
-    .replaceAll('&', 'and');
+  return value.normalize('NFKC').trim().replace(REMASTER_SUFFIX, '');
+}
+
+function trackKey(value: string): string {
+  return normalizeMatchName(value.replaceAll('&', 'and'));
 }
 
 function trackName(value: string): string {
-  return normalizeMatchName(trackText(value));
+  return trackKey(trackText(value));
+}
+
+function readFeature(value: string): { name: string; guest?: string } {
+  const match = value.match(FEATURE_SUFFIX);
+  return match ? { name: match[1]!, guest: match[2] ?? match[3] ?? match[4] } : { name: value };
 }
 
 export function splitFeature(value: string): { name: string; guest?: string } {
-  const match = value.match(/^(.+?)(?:\s*[(\[]|\s+)(?:feat(?:uring)?|ft)(?:\.\s*|\s+)(.+?)[)\]]?$/iu);
-  return match ? { name: match[1]!, guest: trackName(match[2]!) } : { name: value };
+  const { name, guest } = readFeature(value);
+  return guest == null ? { name } : { name, guest: trackName(guest) };
+}
+
+function confirmsGuest(credits: string[], guest: string): boolean {
+  return (
+    credits.includes(trackName(guest)) ||
+    guest.split(/\s*&\s*|\s+and\s+|,\s*/iu).every((artist) => credits.includes(trackName(artist)))
+  );
 }
 
 function matchesArtist(
@@ -37,34 +60,50 @@ function matchesArtist(
 /**
  * Compare a filename without its track number to one catalog track.
  * Pass trusted album artist names and aliases in input.artists and the track's
- * credits in billing order in track.artists. Only a lineup needs a matching position.
+ * credits in billing order in track.artists. When catalog credits are absent,
+ * a featured credit suffix in the filename needs a matching position.
  */
 export function matchTrackName(
   input: { title: string; artists?: readonly string[]; positionMatched: boolean },
   track: { title: string; names?: readonly string[]; artists?: readonly string[] },
 ): boolean {
   const title = trackText(input.title);
-  const full = normalizeMatchName(title);
+  const full = trackKey(title);
   if (!full) return false;
   const names = [track.title, ...(track.names ?? [])].map(trackText);
-  if (names.some((name) => normalizeMatchName(name) === full)) return true;
+  if (names.some((name) => trackKey(name) === full)) return true;
 
-  const credits = (track.artists ?? []).map(trackName);
+  const credits = (track.artists ?? []).map(trackName).filter(Boolean);
+  const catalog = names.map(readFeature);
+  const matchesTitle = (value: string, prefixGuest?: string): boolean => {
+    const file = readFeature(value);
+    const key = trackName(file.name);
+    if (!key) return false;
+    if (prefixGuest != null && file.guest != null && trackName(prefixGuest) !== trackName(file.guest)) return false;
+
+    const guest = prefixGuest ?? file.guest;
+    return catalog.some((name) => {
+      if (trackName(name.name) !== key) return false;
+      if (guest != null && name.guest != null) {
+        const guestKey = trackName(guest);
+        return !!guestKey && guestKey === trackName(name.guest);
+      }
+      const featured = guest ?? name.guest;
+      if (featured == null) return true;
+      if (!trackName(featured)) return false;
+      if (confirmsGuest(credits, featured)) return true;
+      return file.guest != null && prefixGuest == null && !credits.length && input.positionMatched;
+    });
+  };
+
   const pair = splitDashed(title);
-  const prefix = pair && splitFeature(pair[0]);
-  if (prefix && !matchesArtist(prefix.name, (input.artists ?? []).map(trackName), credits, input.positionMatched)) {
-    return false;
-  }
+  if (!pair) return matchesTitle(title);
 
-  const file = splitFeature(pair ? pair[1] : title);
-  const key = trackName(file.name);
-  if (!key || (prefix?.guest != null && file.guest != null && prefix.guest !== file.guest)) return false;
-  const guest = prefix?.guest ?? file.guest;
-  return names.some((name) => {
-    const catalog = splitFeature(name);
-    if (trackName(catalog.name) !== key) return false;
-    if (guest != null && catalog.guest != null) return !!guest && guest === catalog.guest;
-    const featured = guest ?? catalog.guest;
-    return featured == null || (!!featured && credits.includes(featured));
-  });
+  const prefix = readFeature(pair[0]);
+  // A guest before the dash belongs to the artist prefix.
+  if (prefix.guest == null && matchesTitle(title)) return true;
+  return (
+    matchesArtist(prefix.name, (input.artists ?? []).map(trackName), credits, input.positionMatched) &&
+    matchesTitle(pair[1], prefix.guest)
+  );
 }
