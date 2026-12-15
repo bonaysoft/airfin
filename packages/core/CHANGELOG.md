@@ -2,6 +2,12 @@
 
 Entries start here. What came before is in the git history.
 
+## 1.10.0
+
+- `GET /MusicGenres`, `/MusicGenres/{name}` and `/Genres/{name}` serve genres, and `/Genres` answers a music library's query with `MusicGenre` items. A track without genres of its own carries its album's, in `Genres`, the new `GenreItems`, genre counts and the `Genres`/`GenreIds` filter. A genre borrows the cover of its first album by sort title as `ImageTags.Primary`, served at `/Items/{genreId}/Images/Primary`, `/Genres/{name}/Images/Primary` and `/MusicGenres/{name}/Images/Primary`.
+- `GET /Playlists/{id}/Items` and item suggestions name each track's album and album artist and carry the album cover, as other item lists do.
+- `POST /Playlists` keeps the `MediaType` given in the query or body, stored as `ListDetails.mediaType`. A playlist without one takes the media of its first entry, also one the library does not hold yet, and otherwise is an audio playlist, as Jellyfin creates it.
+
 ## 1.9.2
 
 - A scan reads the duration of an MP3 whose Info frame was written at a higher bitrate than its audio, as LAME does for a low-bitrate file such as 32 kbps at 22.05 kHz.
