@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import { appSettings, storageConfigs, type AppDatabase } from '../db';
 import { GoogleDriveProvider } from '../storage/gdrive';
 import { MockStorageProvider } from '../storage/mock';
+import { PreviewMusicStorage } from '../storage/preview-music';
 import { StorageRegistry } from '../storage/registry';
 import type { Env, StorageConfigItem } from '../types/env';
 
@@ -94,6 +95,10 @@ export async function loadStorageRegistry(
     }
   } catch {
     // Ignore if storage_configs table hasn't been migrated yet
+  }
+
+  if (env.PREVIEW_MUSIC_ORIGIN) {
+    registry.register(new PreviewMusicStorage(env.PREVIEW_MUSIC_ORIGIN, fetchFn));
   }
 
   return registry;

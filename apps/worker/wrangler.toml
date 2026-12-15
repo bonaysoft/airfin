@@ -38,6 +38,7 @@ invocation_logs = true
 [previews.vars]
 SERVER_NAME = "Airfin Preview"
 SERVER_ID = "airfin-preview"
+PREVIEW_MUSIC_ORIGIN = "https://pub-13423e63f9804d5085e49b213a2d6f0b.r2.dev"
 
 [[previews.d1_databases]]
 binding = "DB"
