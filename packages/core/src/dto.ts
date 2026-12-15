@@ -102,6 +102,7 @@ export function formatMediaSourceInfo(
   subtitles: MediaSubtitleRow[],
   token?: string,
   sourceId?: string,
+  hasLyrics = false,
 ) {
   const effectiveSourceId = sourceId ?? item.id;
   const tokenParam = token ? `&api_key=${encodeURIComponent(token)}` : '';
@@ -120,8 +121,17 @@ export function formatMediaSourceInfo(
     ...(file.mediaInfo?.sampleRate ? { SampleRate: file.mediaInfo.sampleRate } : {}),
     ...(file.mediaInfo?.channels ? { Channels: file.mediaInfo.channels } : {}),
   };
+  const lyricStream = {
+    Codec: 'lrc',
+    Type: 'Lyric',
+    Index: 1,
+    IsDefault: false,
+    IsExternal: true,
+    IsForced: false,
+    DisplayTitle: 'Lyrics',
+  };
   const mediaStreams: Array<Record<string, unknown>> = isAudio
-    ? [audioStream]
+    ? [audioStream, ...(hasLyrics ? [lyricStream] : [])]
     : [
         {
           Codec: file.mediaInfo?.videoCodec ?? 'h264',
@@ -210,6 +220,8 @@ export function formatBaseItemDto(options: {
   token?: string;
   unplayedItemCount?: number;
   childCount?: number;
+  // Whether the host has lyrics for a track.
+  hasLyrics?: boolean;
 }) {
   const { item, serverId, playback, files, subtitlesByFileId, parentName, rootName, token } =
     options;
@@ -241,6 +253,7 @@ export function formatBaseItemDto(options: {
             subtitlesByFileId?.get(f.id) ?? [],
             token,
             idx === 0 ? item.id : f.id,
+            options.hasLyrics,
           ),
         )
       : undefined;
@@ -319,6 +332,7 @@ export function formatBaseItemDto(options: {
           AlbumArtists: albumArtists,
           Artists: artistNames,
           ArtistItems: albumArtists,
+          HasLyrics: options.hasLyrics === true,
         }
       : {}),
     ...(mediaSources ? { MediaSources: mediaSources } : {}),

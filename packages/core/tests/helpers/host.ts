@@ -1,3 +1,4 @@
+import type { LyricsProvider } from '../../src/lyrics';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { generateSQLiteDrizzleJson, generateSQLiteMigration } from 'drizzle-kit/api';
@@ -90,6 +91,7 @@ export async function createHost(options: {
   accounts?: HostAccount[];
   liveTv?: boolean;
   plugins?: (deps: { cache: MemoryCache }) => PluginRegistry;
+  lyrics?: LyricsProvider;
 }) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec('PRAGMA foreign_keys = ON;');
@@ -119,6 +121,7 @@ export async function createHost(options: {
       tmdb,
       server: { id: 'host-server-id', name: 'Host Jellyfin', language: 'zh-CN' },
       plugins,
+      lyrics: options.lyrics,
     }),
   });
   const catalog = new MediaCatalog(db, { tmdb, plugins: createDefaultPluginRegistry({ cache }) });

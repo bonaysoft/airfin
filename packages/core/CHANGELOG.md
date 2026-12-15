@@ -2,6 +2,10 @@
 
 Entries start here. What came before is in the git history.
 
+## 1.9.0
+
+- A host can serve lyrics through `lyrics` in the dependencies it resolves. A `LyricsProvider` names the tracks it knows have no lyrics (`missing`) and reads a stored file's lyrics as LRC or plain text (`read`). Every other track reports `HasLyrics` and a `Lyric` media stream. `GET /Audio/{itemId}/Lyrics` returns Jellyfin's `LyricDto`: LRC as lines with `Start` in ticks, after its `[offset:]`, and plain text as untimed lines. A host that passes no provider reports no lyrics. `formatLyricDto` converts lyrics text on its own.
+
 ## 1.8.0
 
 - A host can hand `createJellyfinApp` its own plugins through `plugins` in the dependencies it resolves, such as a `PluginRegistry` that installs and enables `intro-skipper` by default. Every plugin route answers from that registry, so `/MediaSegments/{itemId}` returns the intro and outro IntroDB holds although no plugin setting was saved. A host that passes none keeps the built-in registry and its defaults.
