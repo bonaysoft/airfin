@@ -14,7 +14,7 @@ import {
   loadGenres,
   MUSIC_GENRE_ITEM_TYPES,
 } from '../genres';
-import { EXTERNAL_ID_PROVIDERS, heldItem, liveItem, loadNameOptions, loadPlaybackMap, mediaTypeOf } from '../items';
+import { EXTERNAL_ID_PROVIDERS, heldItem, liveItem, loadItemNames, loadNameOptions, loadPlaybackMap, mediaTypeOf } from '../items';
 import {
   customListItems,
   customLists,
@@ -74,6 +74,11 @@ export async function loadCustomListSummaryMap(
 ): Promise<Map<string, CustomListSummaryInfo>> {
   const map = new Map<string, CustomListSummaryInfo>();
   const rows = await loadCustomListEntries(db, listIds, resolvePlaylistItems);
+  // [spec: playlists-4] A track without its own cover shows its album's, as the image route does.
+  const albumCovers = await loadItemNames(
+    db,
+    rows.flatMap(({ item }) => (item && item.type === 'Audio' ? [item.parentId] : [])),
+  );
   for (const { entry, item } of rows) {
     if (!item) continue;
     const cur = map.get(entry.listId) ?? {
@@ -85,7 +90,11 @@ export async function loadCustomListSummaryMap(
     map.set(entry.listId, cur);
     if (item.addedAt === null) continue;
     cur.childCount += 1;
-    if (!cur.posterPath) cur.posterPath = item.details.posterPath ?? item.details.stillPath ?? null;
+    if (!cur.posterPath) {
+      const albumCover =
+        item.type === 'Audio' && item.parentId ? albumCovers.get(item.parentId)?.posterPath : undefined;
+      cur.posterPath = item.details.posterPath ?? item.details.stillPath ?? albumCover ?? null;
+    }
     if (!cur.backdropPath) cur.backdropPath = item.details.backdropPath ?? item.details.stillPath ?? null;
   }
   return map;
