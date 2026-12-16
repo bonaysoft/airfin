@@ -58,6 +58,11 @@ export interface JellyfinDeps {
   plugins?: PluginRegistry;
   // The lyrics of the host's tracks. Without it no track reports lyrics.
   lyrics?: LyricsProvider;
+  /**
+   * Maps unavailable playlist item IDs to their playable library item IDs.
+   * Omit IDs with no known replacement. Playlist entries keep their stored IDs.
+   */
+  resolvePlaylistItems?(itemIds: readonly string[]): Promise<ReadonlyMap<string, string>>;
 }
 
 export interface JellyfinVariables extends JellyfinDeps {

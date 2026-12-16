@@ -3,7 +3,7 @@ import { Hono, type Context } from 'hono';
 import { canAccessLibrary, extractJellyfinAuth, requireJellyfinAuth } from '../auth';
 import { resolveTargetUserId, toJellyfinUserId } from '../user-ids';
 import type { JellyfinEnv, JellyfinServerInfo, JellyfinUser } from '../context';
-import type { JellyfinDatabase } from '../db';
+import { chunkArray, D1_IN_CHUNK_SIZE, type JellyfinDatabase } from '../db';
 import {
   formatBaseItemDto,
   formatLibraryViewDto,
@@ -13,7 +13,8 @@ import {
 import { decodeGenreId, generateId } from '../ids';
 import { formatLyricDto } from '../lyrics';
 import { findGenreName, formatGenreDto, loadGenreCovers, loadGenres, MUSIC_GENRE_ITEM_TYPES } from '../genres';
-import { heldItem, liveItem, loadExternalIds, loadItemNames, loadNameOptions, lyricsOf, mediaTypeOf } from '../items';
+import { heldItem, liveItem, loadExternalIds, loadItemNames, loadNameOptions, loadPlaybackMap, lyricsOf, mediaTypeOf } from '../items';
+import { loadHeldCustomListEntries } from '../custom-lists';
 import { coverType, MAX_COVER_BYTES } from '../media/audio-reader';
 import { buildTmdbImageUrl } from '../media/tmdb';
 import { renderPluginSvg } from '../plugins/artwork';
@@ -122,16 +123,6 @@ function getSubtitleContentType(format: string): string {
   }
 }
 
-const D1_IN_CHUNK_SIZE = 80;
-
-function chunkArray<T>(arr: T[], size: number): T[][] {
-  const out: T[][] = [];
-  for (let i = 0; i < arr.length; i += size) {
-    out.push(arr.slice(i, i + size));
-  }
-  return out;
-}
-
 function canAccessItem(user: JellyfinUser, item: { libraryId: string | null }): boolean {
   return item.libraryId === null || canAccessLibrary(user, item.libraryId);
 }
@@ -233,31 +224,6 @@ async function upsertPlayback(
       target: [userPlayback.userId, userPlayback.itemId],
       set: { ...values, updatedAt: now, deletedAt: null },
     });
-}
-
-async function loadPlaybackMap(
-  db: JellyfinDatabase,
-  userId: string,
-  itemIds: string[],
-): Promise<Map<string, UserPlaybackRow>> {
-  const map = new Map<string, UserPlaybackRow>();
-  if (itemIds.length === 0) return map;
-  for (const chunk of chunkArray(itemIds, D1_IN_CHUNK_SIZE)) {
-    const rows = await db
-      .select()
-      .from(userPlayback)
-      .where(
-        and(
-          eq(userPlayback.userId, userId),
-          inArray(userPlayback.itemId, chunk),
-          isNull(userPlayback.deletedAt),
-        ),
-      );
-    for (const r of rows) {
-      map.set(r.itemId, r);
-    }
-  }
-  return map;
 }
 
 async function loadFilesAndSubtitles(
@@ -830,7 +796,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
       const listIds = filteredLists.map((l) => l.id);
       const summaryMap = new Map<string, CustomListSummaryInfo>();
       for (const chunk of chunkArray(listIds, D1_IN_CHUNK_SIZE)) {
-        const chunkMap = await loadCustomListSummaryMap(db, chunk);
+        const chunkMap = await loadCustomListSummaryMap(db, chunk, c.get('resolvePlaylistItems'));
         for (const [k, v] of chunkMap.entries()) summaryMap.set(k, v);
       }
 
@@ -862,12 +828,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
           return c.json({ error: 'Forbidden' }, 403);
         }
 
-        const entries = await db
-          .select({ entry: customListItems, item: mediaItems })
-          .from(customListItems)
-          .innerJoin(mediaItems, and(eq(customListItems.itemId, mediaItems.id), heldItem))
-          .where(and(eq(customListItems.listId, customList.id), isNull(customListItems.deletedAt)))
-          .orderBy(asc(customListItems.position));
+        const entries = await loadHeldCustomListEntries(db, customList.id, c.get('resolvePlaylistItems'));
 
         const visible = entries.filter(
           (e) => e.item.libraryId !== null && permittedLibs.includes(e.item.libraryId),
@@ -1312,7 +1273,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
       ) {
         return c.json({ error: 'Forbidden' }, 403);
       }
-      const summaryMap = await loadCustomListSummaryMap(db, [customList.id]);
+      const summaryMap = await loadCustomListSummaryMap(db, [customList.id], c.get('resolvePlaylistItems'));
       const extraFavs = await loadExtraFavorites(db, targetId);
       return c.json(
         formatCustomListDto(
@@ -1970,7 +1931,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
         if (directPath) {
           imagePath = directPath;
         } else {
-          const summaryMap = await loadCustomListSummaryMap(db, [customList.id]);
+          const summaryMap = await loadCustomListSummaryMap(db, [customList.id], c.get('resolvePlaylistItems'));
           const summary = summaryMap.get(customList.id);
           imagePath =
             imageType === 'backdrop'

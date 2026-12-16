@@ -74,4 +74,67 @@ describe('the media a playlist is announced as [spec: playlists-1]', () => {
 
     expect(await announced(host, 'synced')).toMatchObject({ MediaType: 'Audio', ChildCount: 0 });
   });
+
+  it('reads, plays and moves the held items mapped by the host while keeping the original entries', async () => {
+    const aliases = new Map<string, string>();
+    const host = await createHost({
+      basePath: '/jellyfin',
+      resolvePlaylistItems: async (ids) => new Map(ids.flatMap((id) => {
+        const mapped = aliases.get(id);
+        return mapped ? [[id, mapped]] : [];
+      })),
+    });
+    await host.addLibrary('lib-music', 'music');
+    const track = (id: string) => host.catalog.findOrCreateItem(
+      { type: 'Audio', provider: 'test-song', externalId: id },
+      { libraryId: 'lib-music', card: { title: id } },
+    );
+    const file = (id: string, name: string) => host.catalog.addFile(id, {
+      storageId: 'host-drive', remoteId: name, path: name,
+      name, size: 8, container: 'flac',
+    });
+    const first = await track('First');
+    const last = await track('Last');
+    const waiting = await track('Waiting');
+    const manual = await track('Added');
+    await file(first.id, 'first.flac');
+    await file(last.id, 'last.flac');
+    await file(manual.id, 'added.flac');
+    const entries = await Promise.all(['Sync Waiting', 'Sync First', 'Sync Last'].map(track));
+    for (const [index, item] of [waiting, first, last].entries()) {
+      aliases.set(entries[index]!.id, item.id);
+    }
+    const now = Date.now();
+    await host.db.insert(schema.customLists).values({
+      id: 'synced', kind: 'Playlist', ownerUserId: HOST_USER.id, name: 'Synced',
+      details: {}, createdAt: now, updatedAt: now,
+    });
+    await host.db.insert(schema.customListItems).values(entries.map((item, position) => ({
+      id: `entry-${position}`, listId: 'synced', itemId: item.id, position,
+      createdAt: now, updatedAt: now,
+    })));
+
+    const path = '/Playlists/synced/Items';
+    type Items = { Items: Array<{ Id: string; PlaylistItemId: string }>; TotalRecordCount: number };
+    const listed = async (url = path) => (await json<Items>(host, url)).Items.map(
+      (item) => [item.Id, item.PlaylistItemId],
+    );
+    expect(await listed()).toEqual([[first.id, 'entry-1'], [last.id, 'entry-2']]);
+    expect(await listed(`/Users/${USER}/Items?ParentId=synced`)).toEqual(await listed());
+    expect(await announced(host, 'synced')).toMatchObject({ MediaType: 'Audio', ChildCount: 2 });
+    const { MediaSources } = await json<{ MediaSources: Array<{ DirectStreamUrl: string }> }>(
+      host, `/Items/${first.id}/PlaybackInfo`, { method: 'POST', body: '{}' },
+    );
+    const stream = await host.authed(`/jellyfin${MediaSources[0]!.DirectStreamUrl}`);
+    expect(stream.status).toBe(302);
+    expect(stream.headers.get('Location')).toBe('https://cdn.example.test/host-drive/first.flac');
+
+    expect((await host.authed(`/jellyfin${path}/entry-2/Move/0`, { method: 'POST' })).status).toBe(204);
+    expect(await listed()).toEqual([[last.id, 'entry-2'], [first.id, 'entry-1']]);
+    expect((await host.authed(`/jellyfin${path}?Ids=${manual.id}`, { method: 'POST' })).status).toBe(204);
+    expect((await host.authed(`/jellyfin${path}?EntryIds=entry-1`, { method: 'DELETE' })).status).toBe(204);
+    await file(waiting.id, 'waiting.flac');
+    expect((await listed()).map(([id]) => id)).toEqual([waiting.id, last.id, manual.id]);
+    expect(await announced(host, 'synced')).toMatchObject({ ChildCount: 3 });
+  });
 });

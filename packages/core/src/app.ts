@@ -56,6 +56,7 @@ export function createJellyfinApp(options: CreateJellyfinAppOptions): Hono<Jelly
     c.set('server', deps.server);
     c.set('fetchFn', deps.fetchFn);
     c.set('lyrics', deps.lyrics);
+    c.set('resolvePlaylistItems', deps.resolvePlaylistItems);
     c.set(
       'plugins',
       deps.plugins ?? createDefaultPluginRegistry({ cache: deps.cache, fetchFn: deps.fetchFn }),

@@ -2,6 +2,10 @@
 
 Entries start here. What came before is in the git history.
 
+## 1.11.0
+
+- A host can supply `resolvePlaylistItems` to map unavailable playlist items to playable library items. Playlist listings and counts use the library items, while moves and removals use the original playlist entry IDs.
+
 ## 1.10.0
 
 - `GET /MusicGenres`, `/MusicGenres/{name}` and `/Genres/{name}` serve genres, and `/Genres` answers a music library's query with `MusicGenre` items. A track without genres of its own carries its album's, in `Genres`, the new `GenreItems`, genre counts and the `Genres`/`GenreIds` filter. A genre borrows the cover of its first album by sort title as `ImageTags.Primary`, served at `/Items/{genreId}/Images/Primary`, `/Genres/{name}/Images/Primary` and `/MusicGenres/{name}/Images/Primary`.
