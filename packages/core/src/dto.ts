@@ -201,8 +201,8 @@ export function formatMediaSourceInfo(
   };
 }
 
-export function imageTag(path: string): string {
-  return path.replace(/^.*\//, '').replace(/\.[^.]+$/, '') || 'image';
+export function imageTag(path: string, fallback = 'image'): string {
+  return path.replace(/^.*\//, '').replace(/\.[^.]+$/, '') || fallback;
 }
 
 export function formatBaseItemDto(options: {
