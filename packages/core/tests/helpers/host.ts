@@ -92,6 +92,7 @@ export async function createHost(options: {
   liveTv?: boolean;
   plugins?: (deps: { cache: MemoryCache }) => PluginRegistry;
   lyrics?: LyricsProvider;
+  resolvePlaylistItems?: (itemIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
 }) {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec('PRAGMA foreign_keys = ON;');
@@ -122,6 +123,7 @@ export async function createHost(options: {
       server: { id: 'host-server-id', name: 'Host Jellyfin', language: 'zh-CN' },
       plugins,
       lyrics: options.lyrics,
+      resolvePlaylistItems: options.resolvePlaylistItems,
     }),
   });
   const catalog = new MediaCatalog(db, { tmdb, plugins: createDefaultPluginRegistry({ cache }) });

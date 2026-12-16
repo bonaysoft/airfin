@@ -2,7 +2,8 @@ import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
 import type { Context, Hono } from 'hono';
 import { requireJellyfinAuth } from '../auth';
 import { resolveTargetUserId } from '../user-ids';
-import type { JellyfinEnv, JellyfinUser } from '../context';
+import type { JellyfinDeps, JellyfinEnv, JellyfinUser } from '../context';
+import { loadCustomListEntries, loadHeldCustomListEntries } from '../custom-lists';
 import type { JellyfinDatabase } from '../db';
 import { formatBaseItemDto } from '../dto';
 import { generateId, makeGenreId } from '../ids';
@@ -13,14 +14,13 @@ import {
   loadGenres,
   MUSIC_GENRE_ITEM_TYPES,
 } from '../genres';
-import { EXTERNAL_ID_PROVIDERS, heldItem, liveItem, loadNameOptions, mediaTypeOf } from '../items';
+import { EXTERNAL_ID_PROVIDERS, heldItem, liveItem, loadNameOptions, loadPlaybackMap, mediaTypeOf } from '../items';
 import {
   customListItems,
   customLists,
   libraries,
   mediaItemExternalIds,
   mediaItems,
-  userPlayback,
   userPreferences,
   ITEM_TYPES,
   type CustomListRow,
@@ -70,42 +70,23 @@ function imagePathToTag(path?: string | null, fallback = 'primary'): string | un
 export async function loadCustomListSummaryMap(
   db: JellyfinDatabase,
   listIds: string[],
+  resolvePlaylistItems?: JellyfinDeps['resolvePlaylistItems'],
 ): Promise<Map<string, CustomListSummaryInfo>> {
   const map = new Map<string, CustomListSummaryInfo>();
-  if (listIds.length === 0) return map;
-
-  // An entry the library does not hold yet is not shown, but says what the playlist is made of.
-  const entries = await db
-    .select({
-      listId: customListItems.listId,
-      type: mediaItems.type,
-      details: mediaItems.details,
-      addedAt: mediaItems.addedAt,
-    })
-    .from(customListItems)
-    .innerJoin(mediaItems, eq(customListItems.itemId, mediaItems.id))
-    .where(
-      and(
-        inArray(customListItems.listId, listIds),
-        isNull(customListItems.deletedAt),
-        liveItem,
-      ),
-    )
-    .orderBy(asc(customListItems.position));
-
-  for (const e of entries) {
-    const cur = map.get(e.listId) ?? {
+  const rows = await loadCustomListEntries(db, listIds, resolvePlaylistItems);
+  for (const { entry, item } of rows) {
+    if (!item) continue;
+    const cur = map.get(entry.listId) ?? {
       childCount: 0,
       posterPath: null,
       backdropPath: null,
-      mediaType: listMediaType(e.type),
+      mediaType: listMediaType(item.type),
     };
-    map.set(e.listId, cur);
-    if (e.addedAt === null) continue;
+    map.set(entry.listId, cur);
+    if (item.addedAt === null) continue;
     cur.childCount += 1;
-    if (!cur.posterPath) cur.posterPath = e.details.posterPath ?? e.details.stillPath ?? null;
-    if (!cur.backdropPath) cur.backdropPath = e.details.backdropPath ?? e.details.stillPath ?? null;
-    map.set(e.listId, cur);
+    if (!cur.posterPath) cur.posterPath = item.details.posterPath ?? item.details.stillPath ?? null;
+    if (!cur.backdropPath) cur.backdropPath = item.details.backdropPath ?? item.details.stillPath ?? null;
   }
   return map;
 }
@@ -704,38 +685,13 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
     if (error) return error;
 
     const db = c.get('db');
-    const entries = await db
-      .select({ entry: customListItems, item: mediaItems })
-      .from(customListItems)
-      .innerJoin(mediaItems, eq(customListItems.itemId, mediaItems.id))
-      .where(
-        and(
-          eq(customListItems.listId, playlistId),
-          isNull(customListItems.deletedAt),
-          heldItem,
-        ),
-      )
-      .orderBy(asc(customListItems.position));
+    const entries = await loadHeldCustomListEntries(db, playlistId, c.get('resolvePlaylistItems'));
 
     const startIndex = Math.max(0, Number(c.req.query('StartIndex') || c.req.query('startIndex') || 0));
     const limit = Math.min(200, Math.max(1, Number(c.req.query('Limit') || c.req.query('limit') || 100)));
     const paged = entries.slice(startIndex, startIndex + limit);
 
-    const itemIds = paged.map((p) => p.item.id);
-    const pbMap = new Map<string, typeof userPlayback.$inferSelect>();
-    if (itemIds.length > 0) {
-      const pbs = await db
-        .select()
-        .from(userPlayback)
-        .where(
-          and(
-            eq(userPlayback.userId, targetId),
-            inArray(userPlayback.itemId, itemIds),
-            isNull(userPlayback.deletedAt),
-          ),
-        );
-      for (const pb of pbs) pbMap.set(pb.itemId, pb);
-    }
+    const pbMap = await loadPlaybackMap(db, targetId, paged.map((p) => p.item.id));
 
     const serverId = c.get('server').id;
     const token = c.get('authToken');
@@ -792,19 +748,14 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
     if (error) return error;
 
     const db = c.get('db');
-    const rows = await db
-      .select({ entry: customListItems, held: mediaItems.id })
-      .from(customListItems)
-      .leftJoin(mediaItems, and(eq(customListItems.itemId, mediaItems.id), heldItem))
-      .where(and(eq(customListItems.listId, playlistId), isNull(customListItems.deletedAt)))
-      .orderBy(asc(customListItems.position));
+    const rows = await loadCustomListEntries(db, [playlistId], c.get('resolvePlaylistItems'));
 
     const moved = rows.find((r) => r.entry.id === entryId);
     if (!moved) return c.body(null, 204);
 
     // The client counts only the entries it is shown, so the new index is among those.
     const rest = rows.filter((r) => r !== moved);
-    const shown = rest.filter((r) => r.held !== null);
+    const shown = rest.filter(({ item }) => item !== null && item.addedAt !== null);
     const before = shown[newIndex];
     rest.splice(before ? rest.indexOf(before) : rest.length, 0, moved);
 

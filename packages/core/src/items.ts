@@ -1,7 +1,7 @@
-import { and, inArray, isNotNull, isNull } from 'drizzle-orm';
-import type { JellyfinDatabase } from './db';
+import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
+import { chunkArray, D1_IN_CHUNK_SIZE, type JellyfinDatabase } from './db';
 import type { LyricsProvider } from './lyrics';
-import { mediaFiles, mediaItemExternalIds, mediaItems, type ItemType, type MediaItemRow } from './schema';
+import { mediaFiles, mediaItemExternalIds, mediaItems, userPlayback, type ItemType, type MediaItemRow, type UserPlaybackRow } from './schema';
 
 // An item that is not a tombstone.
 export const liveItem = isNull(mediaItems.deletedAt);
@@ -193,3 +193,28 @@ export async function lyricsOf(
   return (itemId) => !missing.has(itemId);
 }
 
+
+export async function loadPlaybackMap(
+  db: JellyfinDatabase,
+  userId: string,
+  itemIds: string[],
+): Promise<Map<string, UserPlaybackRow>> {
+  const map = new Map<string, UserPlaybackRow>();
+  if (itemIds.length === 0) return map;
+  for (const chunk of chunkArray(itemIds, D1_IN_CHUNK_SIZE)) {
+    const rows = await db
+      .select()
+      .from(userPlayback)
+      .where(
+        and(
+          eq(userPlayback.userId, userId),
+          inArray(userPlayback.itemId, chunk),
+          isNull(userPlayback.deletedAt),
+        ),
+      );
+    for (const r of rows) {
+      map.set(r.itemId, r);
+    }
+  }
+  return map;
+}
