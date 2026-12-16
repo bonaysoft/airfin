@@ -13,6 +13,10 @@ const USER = wireUserId(HOST_USER.id);
 const ABSOLUTE_COVER = 'http://localhost:7171/api/playlist-covers/pl-cover/fb892e4afe819c1b';
 const ABSOLUTE_TAG = 'fb892e4afe819c1b';
 
+// An album's cover, as a music library holds it. A song without its own cover shows this.
+const ALBUM_COVER = 'https://coverartarchive.org/release-group/mb-song-album/front-500.jpg';
+const ALBUM_TAG = 'front-500';
+
 async function detail(host: Host, id: string): Promise<ItemDetail> {
   const res = await host.authed(`/jellyfin/Users/${USER}/Items/${id}`);
   expect(res.status).toBe(200);
@@ -78,5 +82,36 @@ describe('playlist and collection covers', () => {
     const img = await host.authed(`/jellyfin/Items/${playlistId}/Images/Primary`);
     expect(img.status).toBe(302);
     expect(img.headers.get('Location')).toBe('https://image.tmdb.org/t/p/w780/frozen1-poster.jpg');
+  });
+
+  it("uses a held song's album cover as its playlist's cover when the song has none [spec: playlists-4]", async () => {
+    const host = await createHost({ basePath: '/jellyfin' });
+    await host.addLibrary('lib-music', 'music');
+    const { catalog } = host;
+
+    // The album holds the cover; the track has none of its own.
+    const album = await catalog.findOrCreateItem(
+      { type: 'MusicAlbum', provider: 'musicbrainz-release-group', externalId: 'mb-song-album' },
+      { libraryId: 'lib-music', card: { title: 'Song Album', year: 2001, details: { posterPath: ALBUM_COVER } } },
+    );
+    const track = await catalog.findOrCreateItem(
+      { type: 'Audio', provider: 'musicbrainz-recording', externalId: 'mb-song-track' },
+      { parentId: album.id, card: { title: 'Song', details: { creators: ['Artist'] } } },
+    );
+    await catalog.addFile(track.id, {
+      storageId: 'host-drive',
+      remoteId: 'song',
+      path: 'Music/Song.flac',
+      name: 'Song.flac',
+      size: 30_000_000,
+      mediaInfo: { audioCodec: 'flac', bitrate: 900_000, sampleRate: 44_100, channels: 2 },
+    });
+
+    const playlistId = await createPlaylist(host, 'Song Covers', [track.id]);
+    expect((await detail(host, playlistId)).ImageTags.Primary).toBe(ALBUM_TAG);
+
+    const img = await host.authed(`/jellyfin/Items/${playlistId}/Images/Primary`);
+    expect(img.status).toBe(302);
+    expect(img.headers.get('Location')).toBe(ALBUM_COVER);
   });
 });
