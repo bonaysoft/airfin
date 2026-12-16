@@ -5,7 +5,7 @@ import { resolveTargetUserId } from '../user-ids';
 import type { JellyfinDeps, JellyfinEnv, JellyfinUser } from '../context';
 import { loadCustomListEntries, loadHeldCustomListEntries } from '../custom-lists';
 import type { JellyfinDatabase } from '../db';
-import { formatBaseItemDto } from '../dto';
+import { formatBaseItemDto, imageTag } from '../dto';
 import { generateId, makeGenreId } from '../ids';
 import {
   findGenreName,
@@ -64,7 +64,7 @@ function requestedMediaType(value: unknown): 'Audio' | 'Video' | undefined {
 
 function imagePathToTag(path?: string | null, fallback = 'primary'): string | undefined {
   if (!path) return undefined;
-  return path.replace(/^\//, '').replace(/\.[^.]+$/, '') || fallback;
+  return imageTag(path, fallback);
 }
 
 export async function loadCustomListSummaryMap(
