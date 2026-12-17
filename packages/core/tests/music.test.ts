@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import * as schema from '../src/schema';
 import { HOST_USER, createHost, wireUserId } from './helpers/host';
 
@@ -259,6 +259,76 @@ describe('music genres', () => {
       expect(res.status, path).toBe(302);
       expect(res.headers.get('Location'), path).toBe(COVER);
     }
+  });
+
+  it('music-9: resolves a host group once per request across lists, item details, filters and playlists', async () => {
+    const artwork = 'https://host.test/music-genres/electronic-v1.png';
+    const load = vi.fn(async () => ({
+      group: (tags: readonly string[]) => tags.map((tag) => tag === 'House' ? 'Electronic' : tag),
+      cover: (name: string) => name === 'electronic' ? artwork : undefined,
+    }));
+    const host = await createHost({ basePath: '/jellyfin', musicGenres: load });
+    const { album, tracks } = await fileDiscovery(host);
+    const track = tracks[0]!;
+    await json(host, `/Users/${USER}/Views`);
+    expect(load).not.toHaveBeenCalled();
+
+    const genre = { Name: 'Electronic', Id: 'genre-electronic', Type: 'MusicGenre', ImageTags: { Primary: 'electronic-v1' } };
+    for (const path of ['/MusicGenres', '/Genres?ParentId=lib-music']) {
+      const result = await json<ItemList>(host, path);
+      expect(result.Items).toEqual([expect.objectContaining({ ...genre, ChildCount: 4 })]);
+    }
+    expect(load).toHaveBeenCalledTimes(2);
+    for (const path of ['/MusicGenres/Electronic', `/Users/${USER}/Items/${genre.Id}`]) {
+      expect(await json(host, path)).toMatchObject(genre);
+    }
+    for (const endpoint of ['Filters', 'Filters2']) {
+      expect(await json(host, `/Items/${endpoint}?ParentId=lib-music`)).toMatchObject({ Genres: ['Electronic'] });
+    }
+    const names = { Genres: ['Electronic'], GenreItems: [{ Id: genre.Id, Name: genre.Name }] };
+    load.mockClear();
+    const songs = await json<ItemList>(host, `/Users/${USER}/Items?GenreIds=${genre.Id}&IncludeItemTypes=Audio&Recursive=true`);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(songs.Items).toHaveLength(tracks.length);
+    for (const song of songs.Items) expect(song).toMatchObject(names);
+    const albums = await json<ItemList>(host, '/Items?Genres=Electronic&IncludeItemTypes=MusicAlbum&Recursive=true');
+    expect(albums.Items).toEqual([expect.objectContaining({ ...names, Id: album.id, ImageTags: { Primary: 'front-500' } })]);
+    expect(await json(host, `/Items/${track.id}`)).toMatchObject(names);
+    expect((await json<Item[]>(host, `/Items/${track.id}/Ancestors`))[0]).toMatchObject(names);
+    const playlist = await json<Item>(host, `/Playlists?Name=Mix&MediaType=Audio&UserId=${USER}&Ids=${track.id}`, { method: 'POST' });
+    const entries = await json<ItemList>(host, `/Playlists/${playlist.Id}/Items?UserId=${USER}`);
+    expect(entries.Items[0]).toMatchObject(names);
+    for (const address of [`Items/${genre.Id}`, 'MusicGenres/Electronic', 'Genres/Electronic']) {
+      const image = await host.req(`/jellyfin/${address}/Images/Primary`);
+      expect(image.headers.get('Location')).toBe(artwork);
+    }
+  });
+
+  it('music-9: respects absent group art and keeps the original styles for non-music', async () => {
+    const host = await createHost({
+      basePath: '/jellyfin',
+      musicGenres: { group: () => ['Dance'], cover: (name) => name === 'house' ? COVER : undefined },
+    });
+    const { album } = await fileDiscovery(host);
+    const genres = await json<ItemList>(host, '/MusicGenres');
+    expect(genres.Items[0]).toMatchObject({ Name: 'Dance', ImageTags: {} });
+    expect((await host.req('/jellyfin/Items/genre-dance/Images/Primary')).status).toBe(404);
+    expect((await host.req(`/jellyfin/Items/${album.id}/Images/Primary`)).headers.get('Location')).toBe(COVER);
+    await host.addLibrary('lib-movies', 'movies');
+    const movie = await host.catalog.findOrCreateItem(
+      { type: 'Movie', provider: 'tmdb-movie', externalId: '27205' },
+      { libraryId: 'lib-movies', card: { title: 'Inception', details: { genres: ['House'] } } },
+    );
+    await host.catalog.addFile(movie.id, {
+      storageId: 'host-drive', remoteId: 'movie', path: 'Inception.mkv', name: 'Inception.mkv', size: 100,
+    });
+    const movies = await json<ItemList>(host, '/Genres?ParentId=lib-movies');
+    expect(movies.Items).toEqual([expect.objectContaining({ Name: 'House', Type: 'Genre' })]);
+    expect(await json(host, `/Items/${movie.id}`)).toMatchObject({ Genres: ['House'] });
+    expect(await json(host, '/Genres/House')).toMatchObject({ ImageTags: {} });
+    expect((await json<ItemList>(host, '/Genres')).Items).toContainEqual(
+      expect.objectContaining({ Name: 'House', ImageTags: {} }),
+    );
   });
 });
 

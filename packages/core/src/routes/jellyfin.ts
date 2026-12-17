@@ -12,8 +12,8 @@ import {
 } from '../dto';
 import { decodeGenreId, generateId } from '../ids';
 import { formatLyricDto } from '../lyrics';
-import { findGenreName, formatGenreDto, loadGenreCovers, loadGenres, MUSIC_GENRE_ITEM_TYPES } from '../genres';
-import { heldItem, liveItem, loadExternalIds, loadItemNames, loadNameOptions, loadPlaybackMap, lyricsOf, mediaTypeOf } from '../items';
+import { findGenre, formatGenreDto, loadGenreCovers, loadGenres } from '../genres';
+import { genresOf, hasMusicGenres, heldItem, liveItem, loadExternalIds, loadItemNames, loadNameOptions, loadPlaybackMap, lyricsOf, mediaTypeOf } from '../items';
 import { loadHeldCustomListEntries } from '../custom-lists';
 import { coverType, MAX_COVER_BYTES } from '../media/audio-reader';
 import { buildTmdbImageUrl } from '../media/tmdb';
@@ -585,7 +585,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
       rows.map((r) => r.id),
     );
     const unplayedMap = await loadUnplayedCountMap(db, targetId, rows);
-    const nameOptions = await loadNameOptions(db, rows, c.get('lyrics'));
+    const nameOptions = await loadNameOptions(c.var, rows);
     const serverId = c.get('server').id;
     const token = c.get('authToken');
 
@@ -666,11 +666,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
     );
 
     const paged = filtered.slice(startIndex, startIndex + limit);
-    const nameOptions = await loadNameOptions(
-      db,
-      paged.map((p) => p.item),
-      c.get('lyrics'),
-    );
+    const nameOptions = await loadNameOptions(c.var, paged.map((p) => p.item));
 
     const serverId = c.get('server').id;
     const token = c.get('authToken');
@@ -860,11 +856,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
           targetId,
           pagedEntries.map((e) => e.item.id),
         );
-        const nameOptions = await loadNameOptions(
-          db,
-          pagedEntries.map((e) => e.item),
-          c.get('lyrics'),
-        );
+        const nameOptions = await loadNameOptions(c.var, pagedEntries.map((e) => e.item));
         const serverId = c.get('server').id;
         const token = c.get('authToken');
         return c.json({
@@ -979,7 +971,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
     const isFavoriteParam = (c.req.query('IsFavorite') || c.req.query('isFavorite') || '').toLowerCase();
 
     if (allGenresFilter.length > 0) {
-      const genresOfRow = await loadGenres(db, rows);
+      const genresOfRow = await loadGenres(c.var, rows);
       rows = rows.filter((r) => {
         const itemGenres = genresOfRow(r).map((g) => g.toLowerCase());
         return allGenresFilter.some((g) => itemGenres.includes(g));
@@ -1034,7 +1026,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
     const total = rows.length;
     const paged = rows.slice(startIndex, startIndex + limit);
     const unplayedMap = await loadUnplayedCountMap(db, targetId, paged);
-    const nameOptions = await loadNameOptions(db, paged, c.get('lyrics'));
+    const nameOptions = await loadNameOptions(c.var, paged);
     const externalIds = await loadExternalIds(
       db,
       paged.map((item) => item.id),
@@ -1157,15 +1149,16 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
     }
 
     const rows = await db
-      .select({ details: mediaItems.details, year: mediaItems.year })
+      .select({ type: mediaItems.type, details: mediaItems.details, year: mediaItems.year })
       .from(mediaItems)
       .where(and(heldItem, inArray(mediaItems.libraryId, targetLibs)));
 
+    const groups = rows.some(hasMusicGenres) ? await c.get('musicGenres')?.() : undefined;
     const genreSet = new Set<string>();
     const yearSet = new Set<number>();
     for (const r of rows) {
       if (r.year) yearSet.add(r.year);
-      for (const g of r.details.genres ?? []) {
+      for (const g of genresOf(r, groups)) {
         if (g) genreSet.add(g);
       }
     }
@@ -1289,15 +1282,14 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
     const decodedGenre = decodeGenreId(itemId);
     if (decodedGenre) {
       const lowerName = decodedGenre.toLowerCase();
-      const musicName = await findGenreName(db, lowerName, MUSIC_GENRE_ITEM_TYPES);
-      const name = musicName ?? (await findGenreName(db, lowerName)) ?? decodedGenre;
-      const covers = await loadGenreCovers(db);
+      const genre = await findGenre(c.var, lowerName);
+      const cover = genre?.music ? await loadGenreCovers(c.var) : undefined;
       return c.json({
         ...formatGenreDto({
-          name,
+          name: genre?.name ?? decodedGenre,
           serverId: c.get('server').id,
-          type: musicName ? 'MusicGenre' : 'Genre',
-          coverPath: covers.get(lowerName),
+          type: genre?.music ? 'MusicGenre' : 'Genre',
+          coverPath: cover?.(lowerName),
         }),
         Id: itemId,
       });
@@ -1358,7 +1350,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
     const playbackMap = await loadPlaybackMap(db, targetId, [item.id]);
     const { filesByItem, subsByFile } = await loadFilesAndSubtitles(db, [item.id]);
     const externalIds = (await loadExternalIds(db, [item.id])).get(item.id);
-    const nameOptions = await loadNameOptions(db, [item], c.get('lyrics'));
+    const nameOptions = await loadNameOptions(c.var, [item]);
 
     let childCount: number | undefined;
     if (['MusicAlbum', 'MusicArtist', 'Series', 'Season'].includes(item.type)) {
@@ -1415,7 +1407,8 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
         .where(and(eq(mediaItems.id, parentId), liveItem))
         .limit(1);
       if (!parent) break;
-      ancestors.push(formatBaseItemDto({ item: parent, serverId }));
+      const groups = hasMusicGenres(parent) ? await c.get('musicGenres')?.() : undefined;
+      ancestors.push(formatBaseItemDto({ item: parent, serverId, genres: genresOf(parent, groups) }));
       parentId = parent.parentId;
     }
     if (item.libraryId) {
@@ -1449,7 +1442,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
       .where(and(heldItem, eq(mediaItems.libraryId, item.libraryId), eq(mediaItems.type, item.type)))
       .limit(limit + 1);
     const similar = candidates.filter((r) => r.id !== item.id).slice(0, limit);
-    const nameOptions = await loadNameOptions(db, similar, c.get('lyrics'));
+    const nameOptions = await loadNameOptions(c.var, similar);
     const serverId = c.get('server').id;
     const token = c.get('authToken');
     return c.json({
@@ -1620,7 +1613,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
       targetId,
       mix.map((t) => t.id),
     );
-    const nameOptions = await loadNameOptions(db, mix, c.get('lyrics'));
+    const nameOptions = await loadNameOptions(c.var, mix);
     const serverId = c.get('server').id;
     const token = c.get('authToken');
     return c.json({
@@ -1739,11 +1732,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
     candidates.sort((a, b) => b.lastPlayedAt - a.lastPlayedAt);
     const paged = candidates.slice(0, limit);
 
-    const nameOptions = await loadNameOptions(
-      db,
-      paged.map((p) => p.episode),
-      c.get('lyrics'),
-    );
+    const nameOptions = await loadNameOptions(c.var, paged.map((p) => p.episode));
 
     const serverId = c.get('server').id;
     const token = c.get('authToken');
@@ -1875,7 +1864,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
       paged.map((e) => e.id),
     );
 
-    const nameOptions = await loadNameOptions(db, paged, c.get('lyrics'));
+    const nameOptions = await loadNameOptions(c.var, paged);
     const serverId = c.get('server').id;
     const token = c.get('authToken');
 
@@ -1941,7 +1930,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
                 : (summary?.posterPath ?? summary?.backdropPath ?? null);
         }
       } else if (genre !== null) {
-        imagePath = imageType === 'primary' ? ((await loadGenreCovers(db)).get(genre.toLowerCase()) ?? null) : null;
+        imagePath = imageType === 'primary' ? ((await loadGenreCovers(c.var))(genre.toLowerCase()) ?? null) : null;
       } else if (/^\d+$/.test(itemId)) {
         // Support Cast & Crew person avatar redirect via TMDB Person ID
         const tag = c.req.query('tag') || c.req.query('Tag') || '';
@@ -2089,7 +2078,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
     const imageType = (c.req.param('imageType') || 'Primary').toLowerCase();
     const maxWidth = Number(c.req.query('maxWidth') || c.req.query('width') || 0);
     const lowerName = (c.req.param('name') ?? '').trim().toLowerCase();
-    const cover = imageType === 'primary' ? (await loadGenreCovers(c.get('db'))).get(lowerName) : undefined;
+    const cover = imageType === 'primary' ? (await loadGenreCovers(c.var))(lowerName) : undefined;
     return redirectToImage(c, cover ?? null, imageType, maxWidth);
   };
   app.get('/genres/:name/images/:imageType', handleGenreImage);

@@ -217,8 +217,7 @@ export function formatBaseItemDto(options: {
   rootName?: string;
   // The artwork of its parent, which a track shows as its album cover.
   parentImagePath?: string;
-  // The genres of its parent, which a track without its own is listed under.
-  parentGenres?: string[];
+  genres?: string[];
   embeddedCoverTag?: string;
   externalIds?: ExternalId[];
   token?: string;
@@ -239,7 +238,7 @@ export function formatBaseItemDto(options: {
   if (primaryImage) imageTags['Primary'] = imageTag(primaryImage);
   else if (options.embeddedCoverTag) imageTags['Primary'] = options.embeddedCoverTag;
 
-  const genres = genresOf(item, options.parentGenres);
+  const genres = options.genres ?? genresOf(item);
 
   const backdropImageTags: string[] = [];
   if (details.backdropPath) backdropImageTags.push(imageTag(details.backdropPath));

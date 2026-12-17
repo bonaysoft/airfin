@@ -2,6 +2,10 @@
 
 Entries start here. What came before is in the git history.
 
+## 1.12.0
+
+- A host can supply `JellyfinDeps.musicGenres` to group the genre names of albums and tracks and provide each group's cover URL. The host may pass an object or an async loader, called at most once per request. `group` receives the track's own tags or those of its album. `cover` receives the lowercase group name and may return `undefined` for no picture. Hosts that omit this option keep the original tags and album artwork.
+
 ## 1.11.0
 
 - A host can supply `resolvePlaylistItems` to map unavailable playlist items to playable library items. Playlist listings and counts use the library items, while moves and removals use the original playlist entry IDs.

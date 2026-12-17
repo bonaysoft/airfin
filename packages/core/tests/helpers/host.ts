@@ -6,7 +6,7 @@ import { drizzle } from 'drizzle-orm/d1';
 import { createJellyfinApp } from '../../src/app';
 import { MemoryCache } from '../../src/cache';
 import { MediaCatalog } from '../../src/catalog';
-import type { AuthAdapter, JellyfinUser } from '../../src/context';
+import type { AuthAdapter, JellyfinDeps, JellyfinUser } from '../../src/context';
 import { TmdbClient } from '../../src/media/tmdb';
 import { PluginRegistry, createDefaultPluginRegistry } from '../../src/plugins/registry';
 import * as liveTvSchema from '../../src/livetv/schema';
@@ -92,6 +92,7 @@ export async function createHost(options: {
   liveTv?: boolean;
   plugins?: (deps: { cache: MemoryCache }) => PluginRegistry;
   lyrics?: LyricsProvider;
+  musicGenres?: JellyfinDeps['musicGenres'];
   resolvePlaylistItems?: (itemIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
 }) {
   const sqlite = new DatabaseSync(':memory:');
@@ -123,6 +124,7 @@ export async function createHost(options: {
       server: { id: 'host-server-id', name: 'Host Jellyfin', language: 'zh-CN' },
       plugins,
       lyrics: options.lyrics,
+      musicGenres: options.musicGenres,
       resolvePlaylistItems: options.resolvePlaylistItems,
     }),
   });

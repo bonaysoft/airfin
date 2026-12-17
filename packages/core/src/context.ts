@@ -44,6 +44,11 @@ export interface JellyfinServerInfo {
   language: string;
 }
 
+export interface MusicGenres {
+  group(names: readonly string[]): string[];
+  cover(lowerName: string): string | undefined;
+}
+
 // Everything the core needs for one request, supplied by the host.
 export interface JellyfinDeps {
   db: JellyfinDatabase;
@@ -58,6 +63,7 @@ export interface JellyfinDeps {
   plugins?: PluginRegistry;
   // The lyrics of the host's tracks. Without it no track reports lyrics.
   lyrics?: LyricsProvider;
+  musicGenres?: MusicGenres | (() => Promise<MusicGenres>);
   /**
    * Maps unavailable playlist item IDs to their playable library item IDs.
    * Omit IDs with no known replacement. Playlist entries keep their stored IDs.
@@ -66,6 +72,7 @@ export interface JellyfinDeps {
 }
 
 export interface JellyfinVariables extends JellyfinDeps {
+  musicGenres?: () => Promise<MusicGenres>;
   basePath: string;
   // Whether the host turned live TV on.
   liveTv: boolean;

@@ -1,17 +1,19 @@
 import { and, asc, eq, inArray } from 'drizzle-orm';
-import type { JellyfinDatabase } from './db';
+import type { JellyfinVariables } from './context';
 import { imageTag } from './dto';
 import { makeGenreId } from './ids';
-import { genresOf, heldItem, loadItemNames } from './items';
+import { genresOf, hasMusicGenres, heldItem, loadItemNames } from './items';
 import { mediaItems, type ItemType, type MediaItemRow } from './schema';
 
+type GenreDeps = Pick<JellyfinVariables, 'db' | 'musicGenres'>;
 type GenreSource = Pick<MediaItemRow, 'type' | 'parentId' | 'details'>;
 
 // The genres of each row, reading a track's album from the rows or else from the database.
 export async function loadGenres(
-  db: JellyfinDatabase,
+  { db, musicGenres }: GenreDeps,
   rows: Array<GenreSource & { id: string }>,
 ): Promise<(item: GenreSource) => string[]> {
+  const groups = rows.some(hasMusicGenres) ? await musicGenres?.() : undefined;
   const known = new Map(rows.map((row) => [row.id, row.details.genres]));
   const albums = await loadItemNames(
     db,
@@ -20,13 +22,15 @@ export async function loadGenres(
       .map((row) => row.parentId),
   );
   return (item) =>
-    genresOf(item, item.parentId ? (known.get(item.parentId) ?? albums.get(item.parentId)?.genres) : undefined);
+    genresOf(item, groups, item.parentId ? (known.get(item.parentId) ?? albums.get(item.parentId)?.genres) : undefined);
 }
 
-export const MUSIC_GENRE_ITEM_TYPES: ItemType[] = ['MusicAlbum', 'Audio'];
-
-// [spec: music-8] A genre borrows the cover of the first album, by sort title, filed under it.
-export async function loadGenreCovers(db: JellyfinDatabase): Promise<Map<string, string>> {
+// [spec: music-8] [spec: music-9]
+export async function loadGenreCovers({ db, musicGenres }: GenreDeps): Promise<(key: string) => string | undefined> {
+  if (musicGenres) {
+    const groups = await musicGenres();
+    return (key) => groups.cover(key);
+  }
   const albums = await db
     .select({ details: mediaItems.details })
     .from(mediaItems)
@@ -40,24 +44,28 @@ export async function loadGenreCovers(db: JellyfinDatabase): Promise<Map<string,
       if (key && !covers.has(key)) covers.set(key, details.posterPath);
     }
   }
-  return covers;
+  return (key) => covers.get(key);
 }
 
 // The name a genre is filed under, from the lower-cased name a request path carries.
-export async function findGenreName(
-  db: JellyfinDatabase,
+export async function findGenre(
+  { db, musicGenres }: GenreDeps,
   lowerName: string,
   types?: ItemType[],
-): Promise<string | undefined> {
+): Promise<{ name: string; music: boolean } | undefined> {
   const rows = await db
-    .select({ details: mediaItems.details })
+    .select({ type: mediaItems.type, details: mediaItems.details })
     .from(mediaItems)
     .where(and(heldItem, types ? inArray(mediaItems.type, types) : undefined));
-  for (const { details } of rows) {
-    const name = details.genres?.find((genre) => genre.trim().toLowerCase() === lowerName);
-    if (name) return name.trim();
+  const groups = rows.some(hasMusicGenres) ? await musicGenres?.() : undefined;
+  let other: string | undefined;
+  for (const row of rows) {
+    const name = genresOf(row, groups).find((genre) => genre.trim().toLowerCase() === lowerName);
+    if (!name) continue;
+    if (hasMusicGenres(row)) return { name: name.trim(), music: true };
+    other ??= name.trim();
   }
-  return undefined;
+  return other ? { name: other, music: false } : undefined;
 }
 
 export function formatGenreDto(options: {
