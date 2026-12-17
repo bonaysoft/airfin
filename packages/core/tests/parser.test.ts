@@ -13,6 +13,16 @@ describe('media filename & directory parser', () => {
     expect(classifyFile('Movies/Inception (2010)/movie.nfo')).toBe('other');
   });
 
+  it('ignores macOS AppleDouble forks and index metadata files', () => {
+    expect(
+      classifyFile(
+        'movies/In Time (2011)/._In.Time.2011.1080p.Brrip.x264.Deceit.YIFY.mp4',
+      ),
+    ).toBe('other');
+    expect(classifyFile('movies/In Time (2011)/.DS_Store')).toBe('other');
+    expect(classifyFile('movies/In Time (2011)/.metadata_never_index')).toBe('other');
+  });
+
   it('parses movie with {tmdb-...} tag and year', () => {
     const parsed = parseVideoPath('Inception (2010) {tmdb-27205}.mkv', 'movies');
     expect(parsed).toEqual({

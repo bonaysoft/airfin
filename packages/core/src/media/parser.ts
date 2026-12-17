@@ -280,6 +280,12 @@ const IGNORED_VIDEO_PATTERNS = [
 ];
 
 export function classifyFile(filePath: string): FileKind {
+  const name = getBaseName(filePath);
+  // macOS AppleDouble resource forks (`._<name>`) and its index metadata files
+  // are not media, whatever their extension.
+  if (name.startsWith('._') || name === '.DS_Store' || name === '.metadata_never_index') {
+    return 'other';
+  }
   const ext = getExtension(filePath);
   if (VIDEO_EXTENSIONS.has(ext)) {
     const stem = getStem(getBaseName(filePath));
