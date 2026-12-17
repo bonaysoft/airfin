@@ -24,6 +24,7 @@ export type {
   JellyfinServerInfo,
   JellyfinUser,
   JellyfinVariables,
+  MusicGenres,
 } from './context';
 export type { JellyfinDatabase } from './db';
 export { formatLibraryViewDto, formatUserDto } from './dto';

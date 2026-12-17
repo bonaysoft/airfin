@@ -1,4 +1,5 @@
 import { and, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
+import type { JellyfinVariables, MusicGenres } from './context';
 import { chunkArray, D1_IN_CHUNK_SIZE, type JellyfinDatabase } from './db';
 import type { LyricsProvider } from './lyrics';
 import { mediaFiles, mediaItemExternalIds, mediaItems, userPlayback, type ItemType, type MediaItemRow, type UserPlaybackRow } from './schema';
@@ -62,10 +63,21 @@ export function mediaTypeOf(type: ItemType): 'Video' | 'Audio' | 'Book' | undefi
   return undefined;
 }
 
-// [spec: music-8] The genres an item is listed under: its own, or for a track without any, its album's.
-export function genresOf(item: Pick<MediaItemRow, 'type' | 'details'>, albumGenres: string[] | undefined): string[] {
+export const MUSIC_GENRE_ITEM_TYPES: ItemType[] = ['MusicAlbum', 'Audio'];
+
+export function hasMusicGenres(item: { type: ItemType }): boolean {
+  return MUSIC_GENRE_ITEM_TYPES.includes(item.type);
+}
+
+// [spec: music-8] [spec: music-9]
+export function genresOf(
+  item: Pick<MediaItemRow, 'type' | 'details'>,
+  musicGenres?: MusicGenres,
+  albumGenres?: string[],
+): string[] {
   const own = item.details.genres ?? [];
-  return own.length > 0 || item.type !== 'Audio' ? own : (albumGenres ?? []);
+  const names = own.length > 0 || item.type !== 'Audio' ? own : (albumGenres ?? []);
+  return musicGenres && hasMusicGenres(item) ? musicGenres.group(names) : names;
 }
 
 // D1 limits a statement to 100 bound parameters.
@@ -139,19 +151,19 @@ const NAMED_TYPES: ReadonlySet<ItemType> = new Set(['Audio', 'MusicAlbum', 'Seas
 // What a list response shows of each row's parent and root: their titles, the album's cover
 // for a track, and whether a track has lyrics.
 export async function loadNameOptions(
-  db: JellyfinDatabase,
+  { db, lyrics, musicGenres }: Pick<JellyfinVariables, 'db' | 'lyrics' | 'musicGenres'>,
   rows: MediaItemRow[],
-  lyrics: LyricsProvider | undefined,
 ): Promise<
   (item: MediaItemRow) => {
     parentName?: string;
     rootName?: string;
     parentImagePath?: string;
-    parentGenres?: string[];
+    genres?: string[];
     embeddedCoverTag?: string;
     hasLyrics?: boolean;
   }
 > {
+  const groups = rows.some(hasMusicGenres) ? await musicGenres?.() : undefined;
   const named = rows.filter((r) => NAMED_TYPES.has(r.type));
   const names = await loadItemNames(
     db,
@@ -177,7 +189,7 @@ export async function loadNameOptions(
       parentName: parent?.title,
       rootName: item.rootId ? names.get(item.rootId)?.title : undefined,
       parentImagePath: item.type === 'Audio' ? parent?.posterPath : undefined,
-      parentGenres: item.type === 'Audio' ? parent?.genres : undefined,
+      genres: genresOf(item, groups, parent?.genres),
       ...(item.type === 'Audio' ? { hasLyrics: hasLyrics(item.id), embeddedCoverTag: coverTags.get(item.id) } : {}),
     };
   };

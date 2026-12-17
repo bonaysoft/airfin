@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { cors } from 'hono/cors';
 import { getPath } from 'hono/utils/url';
-import type { JellyfinDeps, JellyfinEnv } from './context';
+import type { JellyfinDeps, JellyfinEnv, MusicGenres } from './context';
 import { createDefaultPluginRegistry } from './plugins/registry';
 import { createJellyfinRoutes } from './routes/jellyfin';
 import { registerPluginPageRoutes } from './routes/plugin-pages';
@@ -56,6 +56,11 @@ export function createJellyfinApp(options: CreateJellyfinAppOptions): Hono<Jelly
     c.set('server', deps.server);
     c.set('fetchFn', deps.fetchFn);
     c.set('lyrics', deps.lyrics);
+    const genres = deps.musicGenres;
+    if (genres) {
+      let loaded: Promise<MusicGenres> | undefined;
+      c.set('musicGenres', () => loaded ??= typeof genres === 'function' ? genres() : Promise.resolve(genres));
+    }
     c.set('resolvePlaylistItems', deps.resolvePlaylistItems);
     c.set(
       'plugins',

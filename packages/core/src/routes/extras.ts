@@ -8,13 +8,12 @@ import type { JellyfinDatabase } from '../db';
 import { formatBaseItemDto, imageTag } from '../dto';
 import { generateId, makeGenreId } from '../ids';
 import {
-  findGenreName,
+  findGenre,
   formatGenreDto,
   loadGenreCovers,
   loadGenres,
-  MUSIC_GENRE_ITEM_TYPES,
 } from '../genres';
-import { EXTERNAL_ID_PROVIDERS, heldItem, liveItem, loadItemNames, loadNameOptions, loadPlaybackMap, mediaTypeOf } from '../items';
+import { EXTERNAL_ID_PROVIDERS, hasMusicGenres, MUSIC_GENRE_ITEM_TYPES, heldItem, liveItem, loadItemNames, loadNameOptions, loadPlaybackMap, mediaTypeOf } from '../items';
 import {
   customListItems,
   customLists,
@@ -335,13 +334,16 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
           includeTypes.length > 0 ? inArray(mediaItems.type, includeTypes) : undefined,
         ),
       );
-    const genresOfRow = await loadGenres(db, rows);
+    const genresOfRow = await loadGenres(c.var, rows);
 
     const genreCounts = new Map<string, number>();
+    const musicNames = new Set<string>();
     for (const r of rows) {
       for (const g of genresOfRow(r)) {
         const trimmed = g.trim();
-        if (trimmed) genreCounts.set(trimmed, (genreCounts.get(trimmed) ?? 0) + 1);
+        if (!trimmed) continue;
+        genreCounts.set(trimmed, (genreCounts.get(trimmed) ?? 0) + 1);
+        if (hasMusicGenres(r)) musicNames.add(trimmed);
       }
     }
 
@@ -358,11 +360,16 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
       ? await db.select({ collectionType: libraries.collectionType }).from(libraries).where(eq(libraries.id, parentId))
       : [];
     const type = music || library?.collectionType === 'music' ? 'MusicGenre' : 'Genre';
-    const covers = paged.length > 0 ? await loadGenreCovers(db) : new Map<string, string>();
+    const cover = paged.length && (!c.get('musicGenres') || musicNames.size)
+      ? await loadGenreCovers(c.var)
+      : undefined;
 
     return c.json({
       Items: paged.map(([name, count]) =>
-        formatGenreDto({ name, serverId, type, coverPath: covers.get(name.toLowerCase()), childCount: count }),
+        formatGenreDto({
+          name, serverId, type, childCount: count,
+          coverPath: !c.get('musicGenres') || musicNames.has(name) ? cover?.(name.toLowerCase()) : undefined,
+        }),
       ),
       TotalRecordCount: sorted.length,
       StartIndex: startIndex,
@@ -370,17 +377,16 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
   };
 
   const handleGenre = (music: boolean) => async (c: Context<JellyfinEnv>) => {
-    const db = c.get('db');
     const lowerName = (c.req.param('name') ?? '').trim().toLowerCase();
-    const name = await findGenreName(db, lowerName, music ? MUSIC_GENRE_ITEM_TYPES : undefined);
-    if (!name) return c.json({ error: 'Genre not found' }, 404);
-    const covers = await loadGenreCovers(db);
+    const genre = await findGenre(c.var, lowerName, music ? MUSIC_GENRE_ITEM_TYPES : undefined);
+    if (!genre) return c.json({ error: 'Genre not found' }, 404);
+    const cover = genre.music ? await loadGenreCovers(c.var) : undefined;
     return c.json(
       formatGenreDto({
-        name,
+        name: genre.name,
         serverId: c.get('server').id,
         type: music ? 'MusicGenre' : 'Genre',
-        coverPath: covers.get(lowerName),
+        coverPath: cover?.(lowerName),
       }),
     );
   };
@@ -534,7 +540,7 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
 
     const serverId = c.get('server').id;
     const token = c.get('authToken');
-    const nameOptions = await loadNameOptions(db, rows, c.get('lyrics'));
+    const nameOptions = await loadNameOptions(c.var, rows);
     return c.json({
       Items: rows.map((item) => formatBaseItemDto({ item, serverId, ...nameOptions(item), token })),
       TotalRecordCount: rows.length,
@@ -704,7 +710,7 @@ export function registerJellyfinExtraRoutes(app: Hono<JellyfinEnv>): void {
 
     const serverId = c.get('server').id;
     const token = c.get('authToken');
-    const nameOptions = await loadNameOptions(db, paged.map((p) => p.item), c.get('lyrics'));
+    const nameOptions = await loadNameOptions(c.var, paged.map((p) => p.item));
     return c.json({
       Items: paged.map(({ entry, item }) => ({
         ...formatBaseItemDto({ item, serverId, playback: pbMap.get(item.id), ...nameOptions(item), token }),
