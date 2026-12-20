@@ -1962,7 +1962,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
             return new Response(null, {
               status: 302,
               headers: {
-                Location: liveCh.logoUrl,
+                Location: artworkLocation(c, liveCh.logoUrl, maxWidth),
                 'Cache-Control': 'public, max-age=86400',
               },
             });
@@ -1976,7 +1976,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
             return new Response(null, {
               status: 302,
               headers: {
-                Location: liveProg.iconUrl,
+                Location: artworkLocation(c, liveProg.iconUrl, maxWidth),
                 'Cache-Control': 'public, max-age=86400',
               },
             });
@@ -2043,6 +2043,10 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
     return redirectToImage(c, imagePath, imageType, maxWidth);
   };
 
+  // Where a stored artwork address is served at the width the client asked for.
+  const artworkLocation = (c: Context<JellyfinEnv>, url: string, maxWidth: number): string =>
+    /^https?:\/\//i.test(url) ? (c.get('artworkUrl')?.(url, maxWidth) ?? url) : url;
+
   const redirectToImage = (
     c: Context<JellyfinEnv>,
     imagePath: string | null,
@@ -2053,14 +2057,19 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
       return c.json({ error: 'Image not available' }, 404);
     }
 
-    let size: 'w342' | 'w500' | 'w780' | 'w1280' | 'original' =
-      imageType === 'backdrop' ? 'w1280' : 'w780';
-    if (maxWidth > 0 && maxWidth <= 342) size = 'w342';
-    else if (maxWidth > 342 && maxWidth <= 500) size = 'w500';
-    else if (maxWidth > 500 && maxWidth <= 780) size = 'w780';
-    else if (maxWidth > 780 && maxWidth <= 1280) size = 'w1280';
+    let targetUrl: string;
+    if (/^https?:\/\//i.test(imagePath)) {
+      targetUrl = artworkLocation(c, imagePath, maxWidth);
+    } else {
+      let size: 'w342' | 'w500' | 'w780' | 'w1280' | 'original' =
+        imageType === 'backdrop' ? 'w1280' : 'w780';
+      if (maxWidth > 0 && maxWidth <= 342) size = 'w342';
+      else if (maxWidth > 342 && maxWidth <= 500) size = 'w500';
+      else if (maxWidth > 500 && maxWidth <= 780) size = 'w780';
+      else if (maxWidth > 780 && maxWidth <= 1280) size = 'w1280';
+      targetUrl = buildTmdbImageUrl(imagePath, size);
+    }
 
-    const targetUrl = buildTmdbImageUrl(imagePath, size);
     return new Response(null, {
       status: 302,
       headers: {

@@ -208,6 +208,51 @@ describe('a music client', () => {
       expect(res.headers.get('Location')).toBe(COVER);
     }
   });
+
+  it('music-3: serves a host-stored cover at the width the client asked for', async () => {
+    const asked: Array<{ url: string; width: number }> = [];
+    const host = await createHost({
+      basePath: '/jellyfin',
+      artworkUrl: (url, width) => {
+        asked.push({ url, width });
+        return `${url}?size=${width || 640}`;
+      },
+    });
+    const { album, tracks } = await fileDiscovery(host);
+    const genres = await json<ItemList>(
+      host,
+      `/MusicGenres?UserId=${USER}&Recursive=true&SortBy=SortName&ParentId=lib-music`,
+    );
+    const genreId = genres.Items[0]!.Id;
+
+    for (const [path, width] of [
+      [`/Items/${album.id}/Images/Primary?maxWidth=300`, 300],
+      [`/Items/${tracks[0]!.id}/Images/Primary?maxWidth=300`, 300],
+      [`/Items/${genreId}/Images/Primary?maxWidth=300`, 300],
+      [`/Items/${album.id}/Images/Primary`, 0],
+      [`/Items/${album.id}/Images/Primary?width=1200`, 1200],
+      ['/Genres/House/Images/Primary?maxWidth=400', 400],
+      ['/MusicGenres/House/Images/Primary', 0],
+    ] as const) {
+      asked.length = 0;
+      const res = await host.req(`/jellyfin${path}`, { redirect: 'manual' });
+      expect(res.status, path).toBe(302);
+      expect(res.headers.get('Location'), path).toBe(`${COVER}?size=${width || 640}`);
+      expect(asked, path).toEqual([{ url: COVER, width }]);
+    }
+
+    const relativeCover = await host.catalog.findOrCreateItem(
+      { type: 'MusicAlbum', provider: 'musicbrainz-release-group', externalId: 'mb-relative-cover' },
+      { libraryId: 'lib-music', card: { title: 'Relative Cover', details: { posterPath: '/discovery-cover.jpg' } } },
+    );
+    asked.length = 0;
+    const tmdb = await host.req(`/jellyfin/Items/${relativeCover.id}/Images/Primary?maxWidth=300`, {
+      redirect: 'manual',
+    });
+    expect(tmdb.status).toBe(302);
+    expect(tmdb.headers.get('Location')).toBe('https://image.tmdb.org/t/p/w342/discovery-cover.jpg');
+    expect(asked).toEqual([]);
+  });
 });
 
 describe('music genres', () => {

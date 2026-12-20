@@ -61,6 +61,7 @@ export function createJellyfinApp(options: CreateJellyfinAppOptions): Hono<Jelly
       let loaded: Promise<MusicGenres> | undefined;
       c.set('musicGenres', () => loaded ??= typeof genres === 'function' ? genres() : Promise.resolve(genres));
     }
+    c.set('artworkUrl', deps.artworkUrl);
     c.set('resolvePlaylistItems', deps.resolvePlaylistItems);
     c.set(
       'plugins',
