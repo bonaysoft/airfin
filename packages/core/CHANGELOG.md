@@ -2,6 +2,10 @@
 
 Entries start here. What came before is in the git history.
 
+## 1.13.0
+
+- A host can supply `JellyfinDeps.artworkUrl` to say where artwork it stored (an absolute URL) is served at the width a Jellyfin client asked for, `0` when it named none. Item, genre and playlist image redirects use it for absolute artwork URLs, while relative TMDB paths keep their size mapping. Hosts that omit it keep redirecting stored URLs as they are.
+
 ## 1.12.0
 
 - A host can supply `JellyfinDeps.musicGenres` to group the genre names of albums and tracks and provide each group's cover URL. The host may pass an object or an async loader, called at most once per request. `group` receives the track's own tags or those of its album. `cover` receives the lowercase group name and may return `undefined` for no picture. Hosts that omit this option keep the original tags and album artwork.

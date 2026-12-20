@@ -65,6 +65,11 @@ export interface JellyfinDeps {
   lyrics?: LyricsProvider;
   musicGenres?: MusicGenres | (() => Promise<MusicGenres>);
   /**
+   * The address to serve artwork the host stored as an absolute URL, at the width a client
+   * asked for, or `0` when it named none. Without it the stored URL is redirected as it is.
+   */
+  artworkUrl?(url: string, width: number): string;
+  /**
    * Maps unavailable playlist item IDs to their playable library item IDs.
    * Omit IDs with no known replacement. Playlist entries keep their stored IDs.
    */

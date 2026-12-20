@@ -93,6 +93,7 @@ export async function createHost(options: {
   plugins?: (deps: { cache: MemoryCache }) => PluginRegistry;
   lyrics?: LyricsProvider;
   musicGenres?: JellyfinDeps['musicGenres'];
+  artworkUrl?: JellyfinDeps['artworkUrl'];
   resolvePlaylistItems?: (itemIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
 }) {
   const sqlite = new DatabaseSync(':memory:');
@@ -125,6 +126,7 @@ export async function createHost(options: {
       plugins,
       lyrics: options.lyrics,
       musicGenres: options.musicGenres,
+      artworkUrl: options.artworkUrl,
       resolvePlaylistItems: options.resolvePlaylistItems,
     }),
   });
