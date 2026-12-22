@@ -79,6 +79,45 @@ describe('media filename & directory parser', () => {
     });
   });
 
+  it('reads a film resolution as part of the film title, not as an episode [spec: matching-3]', () => {
+    for (const resolution of ['1920x1080', '1280x720', '3840x2160']) {
+      const parsed = parseVideoPath(
+        `Movies/Inception (2010) (${resolution}).mkv`,
+        'tvshows',
+      );
+      expect(parsed).toEqual({
+        mediaType: 'movie',
+        title: 'Inception',
+        year: 2010,
+        tmdbId: undefined,
+        container: 'mkv',
+      });
+    }
+  });
+
+  it('reads 1x02 as season 1 episode 2 with or without a separator [spec: matching-3]', () => {
+    expect(parseVideoPath('Show - 1x02.mkv', 'tvshows')).toEqual({
+      mediaType: 'episode',
+      seriesTitle: 'Show',
+      seriesYear: undefined,
+      tmdbId: undefined,
+      seasonNumber: 1,
+      episodeNumber: 2,
+      episodeTitle: undefined,
+      container: 'mkv',
+    });
+    expect(parseVideoPath('Show 01x02.mkv', 'tvshows')).toEqual({
+      mediaType: 'episode',
+      seriesTitle: 'Show',
+      seriesYear: undefined,
+      tmdbId: undefined,
+      seasonNumber: 1,
+      episodeNumber: 2,
+      episodeTitle: undefined,
+      container: 'mkv',
+    });
+  });
+
   it('parses subtitle language and flags from the words a release uses', () => {
     const zh = parseSubtitlePath('Movies/Inception (2010)/Inception (2010).zh-CN.default.srt');
     expect(zh.language).toBe('chi');
