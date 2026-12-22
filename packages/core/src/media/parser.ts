@@ -423,7 +423,7 @@ export function parseVideoPath(
   }
 
   // Check episode patterns in filename: S01E02, 1x02, or Season folder + Episode 02
-  const sxeMatch = stem.match(/^(.*?)(?:[\s._-]+)?S(\d{1,2})E(\d{1,3})(?:E\d{1,3})?(.*)$/i);
+  const sxeMatch = stem.match(/^(.*?)(?:[\s._-]+)?S(\d{1,2})E(\d+)(?:E\d+)?(.*)$/i);
   const xMatch = !sxeMatch
     ? stem.match(/^(.*?)(?:[\s._-]+)?(?<!\d)(\d{1,2})x(\d{1,3})(?!\d)(.*)$/i)
     : null;

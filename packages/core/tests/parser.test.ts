@@ -118,6 +118,52 @@ describe('media filename & directory parser', () => {
     });
   });
 
+  it('[spec: matching-9] parses an episode numbered 1000 or higher', () => {
+    const parsed = parseVideoPath('One Piece/Season 21/One Piece - S21E1100.mkv', 'tvshows');
+    expect(parsed).toEqual({
+      mediaType: 'episode',
+      seriesTitle: 'One Piece',
+      seriesYear: undefined,
+      tmdbId: undefined,
+      seasonNumber: 21,
+      episodeNumber: 1100,
+      episodeTitle: undefined,
+      container: 'mkv',
+    });
+  });
+
+  it('[spec: matching-9] keeps S01E02, S1E2 and S01E02E03 episode numbers', () => {
+    for (const [path, seasonNumber, episodeNumber] of [
+      ['Show/Season 01/Show - S01E02.mkv', 1, 2],
+      ['Show/Season 01/Show - S1E2.mkv', 1, 2],
+      ['Show/Season 01/Show - S01E02E03.mkv', 1, 2],
+    ] as const) {
+      expect(parseVideoPath(path, 'tvshows')).toMatchObject({
+        mediaType: 'episode',
+        seriesTitle: 'Show',
+        seasonNumber,
+        episodeNumber,
+        episodeTitle: undefined,
+        container: 'mkv',
+      });
+    }
+  });
+
+  it('[spec: matching-9] does not swallow a codec or resolution token into the episode number', () => {
+    for (const path of [
+      'Show/Season 01/Show - S01E02 1080p.mkv',
+      'Show/Season 01/Show - S01E02.x264.mkv',
+    ]) {
+      expect(parseVideoPath(path, 'tvshows')).toMatchObject({
+        mediaType: 'episode',
+        seriesTitle: 'Show',
+        seasonNumber: 1,
+        episodeNumber: 2,
+        container: 'mkv',
+      });
+    }
+  });
+
   it('parses subtitle language and flags from the words a release uses', () => {
     const zh = parseSubtitlePath('Movies/Inception (2010)/Inception (2010).zh-CN.default.srt');
     expect(zh.language).toBe('chi');
