@@ -70,6 +70,16 @@ export interface JellyfinDeps {
    */
   artworkUrl?(url: string, width: number): string;
   /**
+   * Fetches a `proxy` play target, for example to try another connection when a drive does not
+   * answer. It receives the target URL, the method, the target's own headers plus the client's
+   * range and conditional headers, and a signal that aborts when the client leaves. Without it
+   * the core uses `globalThis.fetch`.
+   */
+  fetchPlayTarget?(
+    url: string,
+    init: { method: 'GET' | 'HEAD'; headers: Headers; signal: AbortSignal },
+  ): Promise<Response>;
+  /**
    * Maps unavailable playlist item IDs to their playable library item IDs.
    * Omit IDs with no known replacement. Playlist entries keep their stored IDs.
    */

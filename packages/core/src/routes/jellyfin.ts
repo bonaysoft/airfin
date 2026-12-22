@@ -2236,10 +2236,10 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
     }
 
     const method = c.req.method.toUpperCase() === 'HEAD' ? 'HEAD' : 'GET';
-    const upstream = await globalThis.fetch(target.url, {
-      method,
-      headers: upstreamHeaders,
-    });
+    const fetchPlayTarget = c.get('fetchPlayTarget');
+    const upstream = await (fetchPlayTarget
+      ? fetchPlayTarget(target.url, { method, headers: upstreamHeaders, signal: c.req.raw.signal })
+      : globalThis.fetch(target.url, { method, headers: upstreamHeaders, signal: c.req.raw.signal }));
 
     const respHeaders = new Headers();
     for (const key of [
