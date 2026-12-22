@@ -2,6 +2,11 @@
 
 Entries start here. What came before is in the git history.
 
+## 1.13.1
+
+- A video file whose name marks a season and an episode numbered 1000 or more, such as `One Piece - S21E1100.mkv`, is read as S21E1100.
+- A film whose name carries its resolution, such as `Inception (2010) (1920x1080).mkv`, is read as a film rather than an episode.
+
 ## 1.13.0
 
 - A host can supply `JellyfinDeps.artworkUrl` to say where artwork it stored (an absolute URL) is served at the width a Jellyfin client asked for, `0` when it named none. Item, genre and playlist image redirects use it for absolute artwork URLs, while relative TMDB paths keep their size mapping. Hosts that omit it keep redirecting stored URLs as they are.
