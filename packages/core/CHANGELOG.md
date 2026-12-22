@@ -2,6 +2,10 @@
 
 Entries start here. What came before is in the git history.
 
+## 1.14.0
+
+- A host can supply `JellyfinDeps.fetchPlayTarget` to say how a `proxy` play target is fetched, for example to try again when a drive does not answer. It receives the URL, method, headers (the target's own plus the client's range and conditional headers) and a signal that aborts when the client leaves. Hosts that omit it keep using `globalThis.fetch`.
+
 ## 1.13.1
 
 - A video file whose name marks a season and an episode numbered 1000 or more, such as `One Piece - S21E1100.mkv`, is read as S21E1100.

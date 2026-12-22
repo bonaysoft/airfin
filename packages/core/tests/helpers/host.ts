@@ -11,7 +11,7 @@ import { TmdbClient } from '../../src/media/tmdb';
 import { PluginRegistry, createDefaultPluginRegistry } from '../../src/plugins/registry';
 import * as liveTvSchema from '../../src/livetv/schema';
 import * as schema from '../../src/schema';
-import type { StorageProvider, StorageRegistry } from '../../src/storage';
+import type { PlayTarget, StorageProvider, StorageRegistry } from '../../src/storage';
 import { createSqliteD1 } from './d1';
 
 // A Better Auth style id: 32 mixed-case base62 chars, not a Guid.
@@ -58,11 +58,15 @@ function createFakeAuth(accounts: HostAccount[]): AuthAdapter {
   };
 }
 
-// A storage whose files play from a CDN by redirect.
-function createFakeStorage(storageId: string): StorageRegistry {
+// A storage whose files play from a CDN by redirect, or through the target the host chooses.
+function createFakeStorage(
+  storageId: string,
+  playTarget?: (remoteId: string) => PlayTarget,
+): StorageRegistry {
   const provider: StorageProvider = {
     storageId,
     async getPlayTarget(remoteId) {
+      if (playTarget) return playTarget(remoteId);
       return { mode: 'redirect', url: `https://cdn.example.test/${storageId}/${remoteId}` };
     },
     async readSmallFile() {
@@ -94,6 +98,8 @@ export async function createHost(options: {
   lyrics?: LyricsProvider;
   musicGenres?: JellyfinDeps['musicGenres'];
   artworkUrl?: JellyfinDeps['artworkUrl'];
+  fetchPlayTarget?: JellyfinDeps['fetchPlayTarget'];
+  playTarget?: (remoteId: string) => PlayTarget;
   resolvePlaylistItems?: (itemIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
 }) {
   const sqlite = new DatabaseSync(':memory:');
@@ -109,7 +115,7 @@ export async function createHost(options: {
     throw new Error(`Unexpected TMDB request: ${String(input)}`);
   };
   const tmdb = new TmdbClient({ apiKey: 'tmdb-test-key', cache, fetchFn: tmdbFetch });
-  const storage = createFakeStorage('host-drive');
+  const storage = createFakeStorage('host-drive', options.playTarget);
   const auth = createFakeAuth(options.accounts ?? DEFAULT_ACCOUNTS);
   const plugins = options.plugins?.({ cache });
 
@@ -127,6 +133,7 @@ export async function createHost(options: {
       lyrics: options.lyrics,
       musicGenres: options.musicGenres,
       artworkUrl: options.artworkUrl,
+      fetchPlayTarget: options.fetchPlayTarget,
       resolvePlaylistItems: options.resolvePlaylistItems,
     }),
   });
