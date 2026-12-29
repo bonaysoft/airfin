@@ -98,6 +98,7 @@ export async function createHost(options: {
   lyrics?: LyricsProvider;
   musicGenres?: JellyfinDeps['musicGenres'];
   artworkUrl?: JellyfinDeps['artworkUrl'];
+  displayPath?: JellyfinDeps['displayPath'];
   fetchPlayTarget?: JellyfinDeps['fetchPlayTarget'];
   playTarget?: (remoteId: string) => PlayTarget;
   resolvePlaylistItems?: (itemIds: readonly string[]) => Promise<ReadonlyMap<string, string>>;
@@ -133,6 +134,7 @@ export async function createHost(options: {
       lyrics: options.lyrics,
       musicGenres: options.musicGenres,
       artworkUrl: options.artworkUrl,
+      displayPath: options.displayPath,
       fetchPlayTarget: options.fetchPlayTarget,
       resolvePlaylistItems: options.resolvePlaylistItems,
     }),

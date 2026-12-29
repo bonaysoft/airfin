@@ -70,6 +70,11 @@ export interface JellyfinDeps {
    */
   artworkUrl?(url: string, width: number): string;
   /**
+   * The path clients are shown for a stored file or subtitle. It is asked once per file of the
+   * items a response gives media sources for. Without it the stored path is shown as it is.
+   */
+  displayPath?(file: { storageId: string; path: string }): Promise<string>;
+  /**
    * Fetches a `proxy` play target, for example to try another connection when a drive does not
    * answer. It receives the target URL, the method, the target's own headers plus the client's
    * range and conditional headers, and a signal that aborts when the client leaves. Without it
