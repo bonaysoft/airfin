@@ -2,6 +2,10 @@
 
 Entries start here. What came before is in the git history.
 
+## 1.15.0
+
+- A host can supply `JellyfinDeps.displayPath` to choose the `Path` clients are shown for a media source or an external subtitle, for example to name the storage that holds it. Hosts that omit it keep showing the stored path.
+
 ## 1.14.0
 
 - A host can supply `JellyfinDeps.fetchPlayTarget` to say how a `proxy` play target is fetched, for example to try again when a drive does not answer. It receives the URL, method, headers (the target's own plus the client's range and conditional headers) and a signal that aborts when the client leaves. Hosts that omit it keep using `globalThis.fetch`.

@@ -2,7 +2,7 @@ import { and, asc, count, desc, eq, inArray, isNull, or } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 import { canAccessLibrary, extractJellyfinAuth, requireJellyfinAuth } from '../auth';
 import { resolveTargetUserId, toJellyfinUserId } from '../user-ids';
-import type { JellyfinEnv, JellyfinServerInfo, JellyfinUser } from '../context';
+import type { JellyfinEnv, JellyfinServerInfo, JellyfinUser, JellyfinVariables } from '../context';
 import { chunkArray, D1_IN_CHUNK_SIZE, type JellyfinDatabase } from '../db';
 import {
   formatBaseItemDto,
@@ -267,6 +267,30 @@ async function loadFilesAndSubtitles(
   }
 
   return { filesByItem, subsByFile };
+}
+
+async function loadShownFiles(
+  { db, displayPath }: Pick<JellyfinVariables, 'db' | 'displayPath'>,
+  itemIds: string[],
+): ReturnType<typeof loadFilesAndSubtitles> {
+  const { filesByItem, subsByFile } = await loadFilesAndSubtitles(db, itemIds);
+  if (!displayPath) return { filesByItem, subsByFile };
+  const show = async <T extends MediaFileRow | MediaSubtitleRow>(rowsByOwner: Map<string, T[]>) =>
+    new Map(
+      await Promise.all(
+        [...rowsByOwner].map(async ([owner, rows]): Promise<[string, T[]]> => [
+          owner,
+          await Promise.all(
+            rows.map(async (row) => ({
+              ...row,
+              remotePath: await displayPath({ storageId: row.storageId, path: row.remotePath }),
+            })),
+          ),
+        ]),
+      ),
+    );
+  const [files, subtitles] = await Promise.all([show(filesByItem), show(subsByFile)]);
+  return { filesByItem: files, subsByFile: subtitles };
 }
 
 async function loadUnplayedCountMap(
@@ -1348,7 +1372,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
     if (!canAccessItem(targetUser, item)) return c.json({ error: 'Forbidden' }, 403);
 
     const playbackMap = await loadPlaybackMap(db, targetId, [item.id]);
-    const { filesByItem, subsByFile } = await loadFilesAndSubtitles(db, [item.id]);
+    const { filesByItem, subsByFile } = await loadShownFiles(c.var, [item.id]);
     const externalIds = (await loadExternalIds(db, [item.id])).get(item.id);
     const nameOptions = await loadNameOptions(c.var, [item]);
 
@@ -1859,8 +1883,8 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
       targetId,
       paged.map((e) => e.id),
     );
-    const { filesByItem, subsByFile } = await loadFilesAndSubtitles(
-      db,
+    const { filesByItem, subsByFile } = await loadShownFiles(
+      c.var,
       paged.map((e) => e.id),
     );
 
@@ -2141,7 +2165,7 @@ export function createJellyfinRoutes(options: { liveTv: boolean }): Hono<Jellyfi
     }
     if (!canAccessItem(currentUser, item)) return c.json({ error: 'Forbidden' }, 403);
 
-    const { filesByItem, subsByFile } = await loadFilesAndSubtitles(db, [item.id]);
+    const { filesByItem, subsByFile } = await loadShownFiles(c.var, [item.id]);
     const files = filesByItem.get(item.id) ?? [];
     const token = c.get('authToken');
     const hasLyrics =
